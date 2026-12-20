@@ -7264,84 +7264,737 @@ function removeBudgetRow(type, id) {
 }
 
 // ============ RAPPORT DU TRÉSORIER ============
-function renderRapport() {
-  const year = getYear();
+// ============ RAPPORT DU TRÉSORIER (modèle Assemblée générale) ============
+// Calculé à partir des données de l'exercice affiché. Éditions : Word (.docx), PDF, PowerPoint (.pptx).
+// Bibliothèques Word / PowerPoint chargées uniquement au moment de l'édition.
+const RAPPORT_LIBS = {
+  docx: { url: "https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js", global: "docx" },
+  pptx: { url: "https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js", global: "PptxGenJS" },
+};
+const RAPPORT_RUBRIQUES = [
+  { id: "loyer",  label: "Loyer",               comptes: ["615000"] },
+  { id: "glamf",  label: "GLAMF (cotisations)", comptes: ["618100"] },
+  { id: "repas",  label: "Repas / Apéros",      comptes: ["618200"] },
+  { id: "frais",  label: "Frais bancaires",     comptes: ["618000"] },
+  { id: "fourn",  label: "Divers fournitures",  comptes: ["606000"] },
+  { id: "autres", label: "Autres dépenses",     comptes: [] }, // reçoit tout compte de dépense non listé ci-dessus
+];
+const RAPPORT_CODES_COTISATIONS = ["705100", "705150", "705200", "705250"];
+const RAPPORT_CONCLUSION_DEFAUT = "Je vous remercie, mes chers membres, pour votre confiance et pour le règlement de vos cotisations.\nMerci encore pour votre écoute et votre bienveillance.";
+const RAPPORT_COUL = { noir: "171717", rouge: "C52E27", bordeaux: "7A140F", gris: "ECECEC", grisTexte: "707070", texte: "333333", vert: "2E7D4F" };
+
+function rapportLoadLib(key) {
+  const lib = RAPPORT_LIBS[key];
+  if (window[lib.global]) return Promise.resolve(window[lib.global]);
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = lib.url;
+    s.onload = () => window[lib.global] ? resolve(window[lib.global]) : reject(new Error("bibliothèque indisponible"));
+    s.onerror = () => reject(new Error("chargement impossible (connexion Internet ?)"));
+    document.head.appendChild(s);
+  });
+}
+
+function rapportTodayISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function rapportDateLongue(iso) {
+  if (!iso) return "";
+  const d = new Date(iso + "T12:00:00");
+  return isNaN(d) ? iso : d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
+}
+function rapportNum(v) {
+  if (v === "" || v == null) return null;
+  const n = Number(String(v).replace(/\s/g, "").replace(",", "."));
+  return isNaN(n) ? null : n;
+}
+
+// Complète l'enregistrement du rapport de l'année sans écraser ce qui existe déjà.
+function rapportData(year) {
+  if (!DB.rapport) DB.rapport = {};
   if (!DB.rapport[year]) DB.rapport[year] = { synthese: "", commentaires: "" };
   const r = DB.rapport[year];
-  const b = bilan();
-  const cr = compteResultatComparatif();
-  const cot = syntheseCotisations(year);
+  const y = Number(year);
+  const finExercice = `${y}-12-31`;
+  const today = rapportTodayISO();
+  const defaults = {
+    nb_reunions: "", nouveaux_membres: "", reductions: "", cheques: "", loyer_detail: "",
+    date_situation: today > finExercice ? finExercice : today,
+    lieu: "Saint-Denis", date_signature: today, date_ag: "", tresorier: "",
+    conclusion: RAPPORT_CONCLUSION_DEFAUT, n1_cotis: {}, historique: {},
+  };
+  for (const k of Object.keys(defaults)) if (r[k] === undefined) r[k] = defaults[k];
+  if (r.synthese === undefined) r.synthese = "";
+  if (r.commentaires === undefined) r.commentaires = "";
+  return r;
+}
+
+function rapportSoldeAuDate(compte, year, dateISO) {
+  const total = journalForYear(year).filter(e => e.compte === compte && e.date <= dateISO).reduce((s, e) => s + e.montant, 0);
+  return Math.round((compteOuverture(compte) + total) * 100) / 100;
+}
+
+function rapportCalc(year) {
+  const y = Number(year);
+  const r = rapportData(year);
   const id = DB.config.identite;
+  const tarifs = DB.config.tarifs || {};
+  const prev = DB.config.exercice_precedent_resultat || { produits: {}, charges: {} };
+  const cot = syntheseCotisations(String(y));
+  const hasN1Cotis = !!DB.cotisations[String(y - 1)];
+
+  // --- Cotisations par catégorie ---
+  const cotRows = [];
+  for (const cat of Object.keys(tarifs)) {
+    const t = tarifs[cat];
+    const glamf = (Number(t.glamf_capitations) || 0) + (Number(t.glamf_droits) || 0) + (Number(t.glamf_autres) || 0);
+    const total = Number(t.total) || 0;
+    const membresCat = DB.membres.filter(m => m.categorie === cat);
+    const nb = membresCat.filter(m => m.actif).length;
+    const percuN = membresCat.reduce((s, m) => s + totalEncaisseMembre(m.id, String(y)), 0);
+    let percuN1 = rapportNum(r.n1_cotis?.[cat]);
+    const percuN1Auto = hasN1Cotis ? membresCat.reduce((s, m) => s + totalEncaisseMembre(m.id, String(y - 1)), 0) : null;
+    if (percuN1 == null) percuN1 = percuN1Auto;
+    if (nb === 0 && percuN === 0 && !percuN1) continue;
+    cotRows.push({ cat, label: t.label || cat, glamf, asso: total - glamf, total, nb, percuN, percuN1, percuN1Auto });
+  }
+  const cotTotal = {
+    nb: cotRows.reduce((s, x) => s + x.nb, 0),
+    percuN: cotRows.reduce((s, x) => s + x.percuN, 0),
+    percuN1: cotRows.some(x => x.percuN1 != null) ? cotRows.reduce((s, x) => s + (x.percuN1 || 0), 0) : null,
+  };
+
+  // --- Autres recettes (dont enveloppe de bienfaisance) ---
+  const produitsN = produitsExerciceN();
+  const autresRecettes = DB.config.comptes_analytiques.recettes
+    .filter(c => !RAPPORT_CODES_COTISATIONS.includes(c.code))
+    .map(c => ({ code: c.code, label: c.label, n: produitsN[c.code] || 0, n1: prev.produits?.[c.code] || 0 }))
+    .filter(x => x.n || x.n1);
+  const recettesN = cotTotal.percuN + autresRecettes.reduce((s, x) => s + x.n, 0);
+  const recettesN1 = cotTotal.percuN1 != null ? cotTotal.percuN1 + autresRecettes.reduce((s, x) => s + x.n1, 0) : null;
+  const cotisComptabilisees = RAPPORT_CODES_COTISATIONS.reduce((s, c) => s + (produitsN[c] || 0), 0);
+
+  // --- Dépenses par rubrique (modèle du rapport 2025) ---
+  const chargesN = chargesExerciceN();
+  const listed = RAPPORT_RUBRIQUES.flatMap(rb => rb.comptes);
+  const depRows = RAPPORT_RUBRIQUES.map(rb => {
+    const codes = rb.id === "autres"
+      ? DB.config.comptes_analytiques.depenses.map(c => c.code).filter(c => !listed.includes(c))
+      : rb.comptes;
+    const label = rb.id === "loyer" && r.loyer_detail ? `Loyer (${r.loyer_detail})` : rb.label;
+    return {
+      id: rb.id, label,
+      n: codes.reduce((s, c) => s + (chargesN[c] || 0), 0),
+      n1: codes.reduce((s, c) => s + (prev.charges?.[c] || 0), 0),
+    };
+  }).filter(x => x.id !== "autres" || x.n || x.n1);
+  const depensesN = depRows.reduce((s, x) => s + x.n, 0);
+  const depensesN1 = depRows.reduce((s, x) => s + x.n1, 0);
+  const soldeBudgetaire = recettesN - depensesN;
+
+  // --- Situation bancaire ---
+  const comptes = Object.keys(DB.config.comptes_bancaires || { "Banque": 1, "Livret A": 1 });
+  const dateSit = r.date_situation || `${y}-12-31`;
+  const banque = comptes.map(k => ({
+    key: k, label: compteLabel(k),
+    n: rapportSoldeAuDate(k, String(y), dateSit),
+    n1: compteOuverture(k),
+    n2: rapportNum(r.historique?.[String(y - 2)]?.[k]),
+    n3: rapportNum(r.historique?.[String(y - 3)]?.[k]),
+  }));
+  const sum = (key) => banque.some(b => b[key] != null) ? banque.reduce((s, b) => s + (b[key] || 0), 0) : null;
+  const banqueTotal = { n: sum("n"), n1: sum("n1"), n2: sum("n2"), n3: sum("n3") };
+
+  // --- Budget de l'exercice suivant (s'il est établi dans l'onglet Budget) ---
+  const bN1 = DB.config.budget?.[String(y + 1)];
+  const budgetSuivant = bN1 && ((bN1.recettes || []).length || (bN1.depenses || []).length) ? {
+    recettes: (bN1.recettes || []).reduce((s, x) => s + (Number(x.montant) || 0), 0),
+    depenses: (bN1.depenses || []).reduce((s, x) => s + (Number(x.montant) || 0), 0),
+  } : null;
+
+  return {
+    y, r, id, cot, cotRows, cotTotal, autresRecettes, recettesN, recettesN1, cotisComptabilisees,
+    depRows, depensesN, depensesN1, soldeBudgetaire, banque, banqueTotal, dateSit,
+    variationBanque: banqueTotal.n - banqueTotal.n1,
+    sommesDuesGlamf: bilan().passifN.sommesDuesGlamf || 0,
+    budgetSuivant,
+    nbReunions: rapportNum(r.nb_reunions),
+    nouveaux: rapportNum(r.nouveaux_membres),
+  };
+}
+
+// Phrases du rapport (communes au Word, au PDF et au PowerPoint)
+function rapportTextes(c) {
+  const asso = c.id.association || "Clémence";
+  const nomAsso = asso.charAt(0).toUpperCase() + asso.slice(1).toLowerCase();
+  const t = {};
+  t.intro = `Je vais vous présenter le rapport financier de notre association ${nomAsso} pour l'année ${c.y}.` +
+    (c.nbReunions ? ` Cette année, nous avons tenu ${c.nbReunions} réunion${c.nbReunions > 1 ? "s" : ""}.` : "");
+  const nR = c.cot.enRetard.length;
+  t.cotisations = nR === 0 ? "Tous nos membres se sont acquittés de leurs cotisations."
+    : nR === 1 ? "Tous nos membres sauf un se sont acquittés de leurs cotisations."
+    : `${c.cot.nbAJour} membres sur ${c.cot.nbMembres} se sont acquittés de leurs cotisations.`;
+  t.deliberations = nR === 0 ? "Tous peuvent donc participer aux délibérations de cette Assemblée générale ordinaire."
+    : "Seuls les membres à jour de leurs cotisations peuvent participer aux délibérations de cette Assemblée générale ordinaire.";
+  t.faits = [];
+  if (c.nouveaux) t.faits.push(`Nous avons accueilli ${c.nouveaux === 1 ? "un nouveau membre" : c.nouveaux + " nouveaux membres"}.`);
+  for (const a of c.autresRecettes) {
+    const lib = a.code === "740000" ? "L'enveloppe dédiée à nos actions de bienfaisance" : a.label;
+    t.faits.push(`${lib} s'élève à ${formatEUR(a.n)}${a.n1 ? ` contre ${formatEUR(a.n1)} en ${c.y - 1}` : ""}.`);
+  }
+  t.totalRecettes = `Soit un total de recettes de ${formatEUR(c.recettesN)} en ${c.y}` +
+    (c.recettesN1 != null ? ` contre ${formatEUR(c.recettesN1)} en ${c.y - 1}.` : ".");
+  t.solde = `Soit un solde budgétaire ${c.soldeBudgetaire >= 0 ? "positif" : "négatif"} de ${formatEUR(Math.abs(c.soldeBudgetaire))}.`;
+  t.dispo = `Nos comptes présentent une disponibilité financière au ${formatDate(c.dateSit)} de ${formatEUR(c.banqueTotal.n)}.`;
+  t.variation = `Variation des soldes bancaires du 31/12/${c.y - 1} au ${formatDate(c.dateSit)} : ${c.variationBanque >= 0 ? "+" : "−"}${formatEUR(Math.abs(c.variationBanque))}.`;
+  t.signature = `Fait à ${c.r.lieu || "Saint-Denis"}, le ${rapportDateLongue(c.r.date_signature)}`;
+  return t;
+}
+
+// ---------- Document HTML (aperçu dans l'onglet et édition PDF) ----------
+function rapportDocumentHTML(c) {
+  const t = rapportTextes(c);
+  const e = escapeHtml;
+  const n1 = c.y - 1;
+  const p = (s) => s ? `<p>${e(s).replace(/\n/g, "<br>")}</p>` : "";
+  const eur = (v) => v == null ? "—" : formatEUR(v);
+  return `
+  <div class="rp-doc">
+    <div class="rp-head">
+      <p class="rp-kicker">${e(c.id.association || "")} · Loge ${e(c.id.loge || "")} n°${e(c.id.numero || "")}</p>
+      <h1>Rapport du trésorier</h1>
+      <p class="rp-sub">Année ${c.y}</p>
+    </div>
+    <p>${e(t.intro)}</p>
+    <p>${e(t.cotisations)} ${e(t.deliberations)}</p>
+
+    <h2>Recettes issues des cotisations</h2>
+    <table class="rp-table">
+      <thead>
+        <tr><th rowspan="2">Catégorie</th><th colspan="3" class="c">Tarifs</th><th colspan="2" class="c">Perçus ${c.y}</th><th class="c">Perçus ${n1}</th></tr>
+        <tr><th class="r">GLAMF</th><th class="r">Asso</th><th class="r">Total</th><th class="r">Nombre</th><th class="r">Cotisations</th><th class="r">Cotisations</th></tr>
+      </thead>
+      <tbody>
+        ${c.cotRows.map(x => `<tr><td><em>${e(x.label)}</em></td><td class="r">${formatEUR(x.glamf)}</td><td class="r">${formatEUR(x.asso)}</td><td class="r">${formatEUR(x.total)}</td><td class="r">${x.nb}</td><td class="r">${formatEUR(x.percuN)}</td><td class="r">${eur(x.percuN1)}</td></tr>`).join("")}
+        <tr class="rp-total"><td colspan="4">Total</td><td class="r">${c.cotTotal.nb}</td><td class="r">${formatEUR(c.cotTotal.percuN)}</td><td class="r">${eur(c.cotTotal.percuN1)}</td></tr>
+      </tbody>
+    </table>
+    ${c.r.reductions ? `<p class="rp-note"><strong>À noter :</strong> ${e(c.r.reductions).replace(/\n/g, "<br>")}</p>` : ""}
+    ${t.faits.length ? `<ul>${t.faits.map(f => `<li>${e(f)}</li>`).join("")}</ul>` : ""}
+    <p class="rp-strong">${e(t.totalRecettes)}</p>
+
+    <h2>Dépenses</h2>
+    <table class="rp-table">
+      <thead><tr><th>Type de dépenses</th><th class="r">${c.y}</th><th class="r">${n1}</th></tr></thead>
+      <tbody>
+        ${c.depRows.map(x => `<tr><td>${e(x.label)}</td><td class="r">${formatEUR(x.n)}</td><td class="r">${formatEUR(x.n1)}</td></tr>`).join("")}
+        <tr class="rp-total"><td>Total</td><td class="r">${formatEUR(c.depensesN)}</td><td class="r">${formatEUR(c.depensesN1)}</td></tr>
+      </tbody>
+    </table>
+    <p class="rp-result ${c.soldeBudgetaire >= 0 ? "pos" : "neg"}">${e(t.solde)}</p>
+
+    <h2>Situation bancaire</h2>
+    <table class="rp-table">
+      <thead><tr><th>Type de compte</th><th class="r">Au ${formatDate(c.dateSit)}</th><th class="r">Au 31/12/${n1}</th><th class="r">Au 31/12/${c.y - 2}</th><th class="r">Au 31/12/${c.y - 3}</th></tr></thead>
+      <tbody>
+        ${c.banque.map(b => `<tr><td>${e(b.label)}</td><td class="r">${eur(b.n)}</td><td class="r">${eur(b.n1)}</td><td class="r">${eur(b.n2)}</td><td class="r">${eur(b.n3)}</td></tr>`).join("")}
+        <tr class="rp-total"><td>Total</td><td class="r">${eur(c.banqueTotal.n)}</td><td class="r">${eur(c.banqueTotal.n1)}</td><td class="r">${eur(c.banqueTotal.n2)}</td><td class="r">${eur(c.banqueTotal.n3)}</td></tr>
+      </tbody>
+    </table>
+    <p class="rp-strong">${e(t.dispo)}</p>
+    ${c.r.cheques ? `<p class="rp-note">${e(c.r.cheques).replace(/\n/g, "<br>")}</p>` : ""}
+    <p>${e(t.variation)}</p>
+
+    ${c.r.synthese ? `<h2>Mot du trésorier</h2>${p(c.r.synthese)}` : ""}
+    ${c.r.commentaires ? `<h2>Observations</h2>${p(c.r.commentaires)}` : ""}
+
+    <div class="rp-close">${p(c.r.conclusion)}</div>
+    <div class="rp-sign">
+      <p>${e(t.signature)}</p>
+      <p class="rp-sign-role">Le Trésorier</p>
+      ${c.r.tresorier ? `<p class="rp-sign-name">${e(c.r.tresorier)}</p>` : ""}
+    </div>
+  </div>`;
+}
+
+const RAPPORT_DOC_CSS = `
+  .rp-doc { font-family: "Noto Sans", Helvetica, Arial, sans-serif; color:#333; font-size:13.5px; line-height:1.6; }
+  .rp-doc .rp-head { text-align:center; padding-bottom:18px; margin-bottom:22px; border-bottom:1px solid #DCDCDC; position:relative; }
+  .rp-doc .rp-head::after { content:""; position:absolute; left:50%; bottom:-1px; width:60px; height:2px; margin-left:-30px; background:#C52E27; }
+  .rp-doc .rp-kicker { font-size:10px; letter-spacing:3px; text-transform:uppercase; color:#C52E27; margin:0 0 8px; }
+  .rp-doc h1 { font-family:"Playfair Display", Georgia, serif; font-weight:500; font-size:30px; letter-spacing:2px; text-transform:uppercase; color:#171717; margin:0; }
+  .rp-doc .rp-sub { font-family:"Playfair Display", Georgia, serif; font-size:18px; letter-spacing:1px; color:#171717; margin:6px 0 0; }
+  .rp-doc h2 { font-size:11.5px; font-weight:600; letter-spacing:2px; text-transform:uppercase; color:#171717; margin:26px 0 10px; padding-bottom:7px; border-bottom:1px solid #DCDCDC; position:relative; }
+  .rp-doc h2::after { content:""; position:absolute; left:0; bottom:-1px; width:36px; height:2px; background:#C52E27; }
+  .rp-doc p { margin:0 0 9px; }
+  .rp-doc ul { margin:6px 0 10px; padding-left:20px; }
+  .rp-doc table.rp-table { width:100%; border-collapse:collapse; font-size:12.5px; margin:6px 0 10px; font-variant-numeric:tabular-nums; }
+  .rp-doc .rp-table th { font-size:9.5px; letter-spacing:1.2px; text-transform:uppercase; font-weight:600; color:#fff; background:#171717; padding:6px 8px; text-align:left; border:1px solid #171717; }
+  .rp-doc .rp-table td { padding:6px 8px; border-bottom:1px solid #E2E2E2; }
+  .rp-doc .rp-table .r { text-align:right; } .rp-doc .rp-table .c { text-align:center; }
+  .rp-doc .rp-table tr.rp-total td { font-weight:700; background:#F2F2F2; border-top:2px solid #171717; border-bottom:2px solid #171717; }
+  .rp-doc .rp-note { font-size:12.5px; color:#555; border-left:3px solid #C52E27; padding:4px 0 4px 10px; }
+  .rp-doc .rp-strong { font-weight:600; color:#171717; }
+  .rp-doc .rp-result { font-family:"Playfair Display", Georgia, serif; font-size:17px; letter-spacing:.5px; padding:10px 14px; background:#F7F7F7; border-left:3px solid #C52E27; }
+  .rp-doc .rp-result.pos { color:#2E7D4F; } .rp-doc .rp-result.neg { color:#C52E27; }
+  .rp-doc .rp-close { margin-top:24px; font-style:italic; }
+  .rp-doc .rp-sign { margin-top:18px; text-align:right; }
+  .rp-doc .rp-sign-role { font-size:11px; letter-spacing:2px; text-transform:uppercase; color:#C52E27; margin:14px 0 2px; font-weight:600; }
+  .rp-doc .rp-sign-name { font-family:"Playfair Display", Georgia, serif; font-size:16px; color:#171717; letter-spacing:1px; text-transform:uppercase; }
+`;
+
+// ---------- Onglet ----------
+function renderRapport() {
+  const year = getYear();
+  const c = rapportCalc(year);
+  const r = c.r;
+  const e = escapeHtml;
+  const ro = canEdit() ? "" : "disabled";
+  const ecartCotis = Math.round((c.cotisComptabilisees - c.cotTotal.percuN) * 100) / 100;
+  const field = (key, label, type = "text", ph = "") =>
+    `<div class="form-row"><label for="rp-${key}">${label}</label><input id="rp-${key}" type="${type}" value="${e(r[key])}" placeholder="${e(ph)}" ${ro}></div>`;
+  const area = (key, label, ph = "", rows = 3) =>
+    `<div class="form-row"><label for="rp-${key}">${label}</label><textarea id="rp-${key}" rows="${rows}" placeholder="${e(ph)}" ${ro}>${e(r[key])}</textarea></div>`;
 
   return `
+  <style>${RAPPORT_DOC_CSS}
+    .rp-paper { background:#fff; color:#333; max-width:820px; margin:0 auto; padding:44px 52px; border:1px solid var(--border); box-shadow:0 8px 30px rgba(0,0,0,.06); }
+    .rp-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .rp-hint { font-size:12px; color:var(--muted); margin:6px 0 0; }
+  </style>
   <div class="card" style="margin-bottom:14px;">
     <div class="toolbar">
       <div class="left"><h2 style="margin:0;">Rapport du trésorier — Exercice ${year}</h2></div>
-      <div class="right"><button class="btn accent" onclick="printRapport()">🖨 Exporter en PDF</button></div>
+      <div class="right rp-actions">
+        <button class="btn" onclick="rapportExportWord()">⬇ Éditer en Word</button>
+        <button class="btn" onclick="rapportExportPDF()">⬇ Éditer en PDF</button>
+        <button class="btn ghost" onclick="rapportExportPPT()">▶ Synthèse PowerPoint (AG)</button>
+      </div>
     </div>
     <div class="grid cols-4">
-      <div><p class="kpi-label">Résultat de l'exercice</p><p class="kpi-value ${cr.resultatN >= 0 ? "pos" : "neg"}">${formatEUR(cr.resultatN)}</p></div>
-      <div><p class="kpi-label">Trésorerie totale</p><p class="kpi-value">${formatEUR(soldeTotal())}</p></div>
-      <div><p class="kpi-label">Cotisations encaissées</p><p class="kpi-value">${formatEUR(cot.totalEncaisse)} / ${formatEUR(cot.totalDu)}</p></div>
-      <div><p class="kpi-label">Membres en retard</p><p class="kpi-value">${cot.enRetard.length}</p></div>
+      <div><p class="kpi-label">Total recettes ${year}</p><p class="kpi-value">${formatEUR(c.recettesN)}</p></div>
+      <div><p class="kpi-label">Total dépenses ${year}</p><p class="kpi-value">${formatEUR(c.depensesN)}</p></div>
+      <div><p class="kpi-label">Solde budgétaire</p><p class="kpi-value ${c.soldeBudgetaire >= 0 ? "pos" : "neg"}" style="color:${c.soldeBudgetaire >= 0 ? "var(--green)" : "var(--red)"}">${formatEUR(c.soldeBudgetaire)}</p></div>
+      <div><p class="kpi-label">Disponibilités au ${formatDate(c.dateSit)}</p><p class="kpi-value">${formatEUR(c.banqueTotal.n)}</p></div>
+    </div>
+    ${Math.abs(ecartCotis) >= 0.01 ? `<p class="rp-hint">ℹ Contrôle : les cotisations comptabilisées au journal (${formatEUR(c.cotisComptabilisees)}) diffèrent de ${formatEUR(Math.abs(ecartCotis))} des encaissements saisis dans l'onglet Cotisations (${formatEUR(c.cotTotal.percuN)}). Le rapport reprend les encaissements de l'onglet Cotisations.</p>` : ""}
+  </div>
+
+  <div class="grid cols-2" style="align-items:start;">
+    <div class="card">
+      <h2>Informations à compléter</h2>
+      <div class="form-grid">
+        ${field("nb_reunions", "Nombre de réunions tenues", "number")}
+        ${field("nouveaux_membres", "Nouveaux membres accueillis", "number")}
+        ${field("date_situation", "Situation bancaire arrêtée au", "date")}
+        ${field("loyer_detail", "Précision loyer (facultatif)", "text", "ex. 200 € puis 145 €/mois")}
+        ${field("lieu", "Fait à")}
+        ${field("date_signature", "Le", "date")}
+        ${field("tresorier", "Nom du trésorier", "text", "Prénom NOM")}
+        ${field("date_ag", "Date de l'Assemblée générale", "date")}
+      </div>
+      ${area("reductions", "À noter (réductions exceptionnelles…)", "ex. Deux membres ont bénéficié d'une réduction exceptionnelle…")}
+      ${area("cheques", "Chèques émis non encore débités", "ex. Un chèque de 57,20 € émis le 30/11 n'est pas encore comptabilisé (fournitures diverses).", 2)}
+    </div>
+    <div class="card">
+      <h2>Comparatifs et textes</h2>
+      <p class="rp-hint" style="margin:0 0 8px;">Perçus ${year - 1} par catégorie : ${DB.cotisations[String(year - 1)] ? "calculés depuis l'outil — saisir une valeur pour la remplacer." : "absents de l'outil — à saisir."}</p>
+      <div class="form-grid">
+        ${c.cotRows.map(x => `<div class="form-row"><label for="rp-n1-${x.cat}">Perçus ${year - 1} — ${e(x.label)}</label><input id="rp-n1-${x.cat}" type="number" step="0.01" value="${e(r.n1_cotis?.[x.cat] ?? "")}" placeholder="${x.percuN1Auto != null ? x.percuN1Auto.toFixed(2) : ""}" ${ro}></div>`).join("")}
+      </div>
+      <p class="rp-hint" style="margin:10px 0 8px;">Soldes bancaires des années antérieures (au 31/12) :</p>
+      <div class="form-grid">
+        ${[c.y - 2, c.y - 3].flatMap(yy => c.banque.map(b => `<div class="form-row"><label for="rp-h-${yy}-${e(b.key)}">${e(b.label)} au 31/12/${yy}</label><input id="rp-h-${yy}-${e(b.key)}" data-year="${yy}" data-compte="${e(b.key)}" class="rp-hist" type="number" step="0.01" value="${e(r.historique?.[String(yy)]?.[b.key] ?? "")}" ${ro}></div>`)).join("")}
+      </div>
+      ${area("synthese", "Mot du trésorier (facultatif)", "Synthèse de l'activité et de la situation financière de l'exercice…")}
+      ${area("commentaires", "Observations (facultatif)", "Points d'attention, recommandations pour l'exercice suivant…")}
+      ${area("conclusion", "Mot de conclusion", "", 3)}
     </div>
   </div>
-  <div class="card" style="margin-bottom:14px;">
-    <h2>Synthèse de l'exercice</h2>
-    <textarea id="rapport-synthese" rows="6" style="width:100%;" placeholder="Synthèse de l'activité et de la situation financière de l'exercice…">${escapeHtml(r.synthese)}</textarea>
+  <div class="modal-actions" style="margin:4px 0 18px;">
+    <button class="btn accent" onclick="saveRapport()">Enregistrer et mettre à jour l'aperçu</button>
   </div>
-  <div class="card" style="margin-bottom:14px;">
-    <h2>Commentaires / observations</h2>
-    <textarea id="rapport-commentaires" rows="6" style="width:100%;" placeholder="Observations, points d'attention, recommandations pour l'exercice suivant…">${escapeHtml(r.commentaires)}</textarea>
-  </div>
-  <div class="modal-actions">
-    <button class="btn accent" onclick="saveRapport()">Enregistrer</button>
+
+  <div class="card">
+    <h2>Aperçu du rapport</h2>
+    <div class="rp-paper">${rapportDocumentHTML(c)}</div>
   </div>
   `;
 }
 
 function saveRapport() {
   const year = getYear();
-  DB.rapport[year] = {
-    synthese: document.getElementById("rapport-synthese").value,
-    commentaires: document.getElementById("rapport-commentaires").value,
-  };
+  const r = rapportData(year);
+  const val = (k) => { const el = document.getElementById("rp-" + k); return el ? el.value : r[k]; };
+  for (const k of ["nb_reunions", "nouveaux_membres", "date_situation", "loyer_detail", "lieu", "date_signature",
+                   "tresorier", "date_ag", "reductions", "cheques", "synthese", "commentaires", "conclusion"]) r[k] = val(k);
+  r.n1_cotis = r.n1_cotis || {};
+  for (const cat of Object.keys(DB.config.tarifs || {})) {
+    const el = document.getElementById("rp-n1-" + cat);
+    if (el) r.n1_cotis[cat] = el.value;
+  }
+  r.historique = r.historique || {};
+  document.querySelectorAll(".rp-hist").forEach(el => {
+    const yy = el.dataset.year;
+    if (!r.historique[yy]) r.historique[yy] = {};
+    r.historique[yy][el.dataset.compte] = el.value;
+  });
+  DB.rapport[year] = r;
   saveDB();
   toast("Rapport enregistré.");
+  render();
 }
 
-function printRapport() {
-  const year = getYear();
-  const r = DB.rapport[year] || { synthese: "", commentaires: "" };
-  const b = bilan();
-  const cr = compteResultatComparatif();
+function rapportFichier(ext) {
   const id = DB.config.identite;
-  const printable = document.getElementById("printable");
-  printable.innerHTML = `
-    <h1>Rapport du trésorier — ${id.association} (Loge ${id.loge} n°${id.numero})</h1>
-    <h2>Exercice ${year}</h2>
-    <h3>Synthèse</h3>
-    <p>${escapeHtml(r.synthese).replace(/\n/g, "<br>")}</p>
-    <h3>Commentaires</h3>
-    <p>${escapeHtml(r.commentaires).replace(/\n/g, "<br>")}</p>
-    <h3>Bilan</h3>
-    <table class="data"><thead><tr><th>Actif</th><th class="text-right">${id.exercice_actuel}</th><th>Passif</th><th class="text-right">${id.exercice_actuel}</th></tr></thead>
-    <tbody>
-      <tr><td>Créances cotisations</td><td class="text-right">${formatEUR(b.actifN.creancesCotisations)}</td><td>Report à nouveau</td><td class="text-right">${formatEUR(b.passifN.reportAnterieur)}</td></tr>
-      <tr><td>Trésorerie banque</td><td class="text-right">${formatEUR(b.actifN.tresorerieBanque)}</td><td>Résultat de l'exercice</td><td class="text-right">${formatEUR(b.passifN.resultatExercice)}</td></tr>
-      <tr><td>Trésorerie Livret A</td><td class="text-right">${formatEUR(b.actifN.tresorerieLivret)}</td><td>Sommes dues GLAMF</td><td class="text-right">${formatEUR(b.passifN.sommesDuesGlamf)}</td></tr>
-      <tr style="font-weight:700;"><td>Total actif</td><td class="text-right">${formatEUR(b.actifN.total)}</td><td>Total passif</td><td class="text-right">${formatEUR(b.passifN.total)}</td></tr>
-    </tbody></table>
-    <h3>Compte de résultat</h3>
-    <table class="data"><thead><tr><th>Produits</th><th class="text-right">${id.exercice_actuel}</th></tr></thead>
-    <tbody>${cr.produitsRows.map(r2 => `<tr><td>${escapeHtml(r2.label)}</td><td class="text-right">${formatEUR(r2.n)}</td></tr>`).join("")}
-    <tr style="font-weight:700;"><td>Total produits</td><td class="text-right">${formatEUR(cr.totalProduitsN)}</td></tr></tbody></table>
-    <table class="data" style="margin-top:8px;"><thead><tr><th>Charges</th><th class="text-right">${id.exercice_actuel}</th></tr></thead>
-    <tbody>${cr.chargesRows.map(r2 => `<tr><td>${escapeHtml(r2.label)}</td><td class="text-right">${formatEUR(r2.n)}</td></tr>`).join("")}
-    <tr style="font-weight:700;"><td>Total charges</td><td class="text-right">${formatEUR(cr.totalChargesN)}</td></tr>
-    <tr style="font-weight:700;"><td>Résultat</td><td class="text-right">${formatEUR(cr.resultatN)}</td></tr></tbody></table>
-  `;
-  window.print();
+  return `Rapport du tresorier ${getYear()} - Loge ${String(id.loge || "").charAt(0)}${String(id.loge || "").slice(1).toLowerCase()} n${id.numero}.${ext}`;
+}
+
+// ---------- Édition PDF (impression « Enregistrer au format PDF ») ----------
+function rapportExportPDF() {
+  const c = rapportCalc(getYear());
+  const w = window.open("", "_blank");
+  if (!w) { toast("Autorisez les fenêtres pop-up pour éditer le PDF."); return; }
+  w.document.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8">
+    <title>${escapeHtml(rapportFichier("pdf").replace(/\.pdf$/, ""))}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+      @page { size: A4; margin: 16mm 16mm 18mm; }
+      body { margin:0; background:#fff; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+      .rp-bar { height:6px; background:#171717; border-bottom:2px solid #C52E27; margin-bottom:22px; }
+      .rp-wrap { max-width:780px; margin:0 auto; padding:0 6px; }
+      .rp-foot { margin-top:30px; padding-top:8px; border-top:1px solid #DCDCDC; font:10px "Noto Sans",Arial,sans-serif; letter-spacing:1.5px; text-transform:uppercase; color:#707070; text-align:center; }
+      table, tr, .rp-sign { page-break-inside: avoid; } h2 { page-break-after: avoid; }
+      ${RAPPORT_DOC_CSS}
+    </style></head><body>
+    <div class="rp-wrap"><div class="rp-bar"></div>${rapportDocumentHTML(c)}
+    <div class="rp-foot">${escapeHtml(c.id.association || "")} · Loge ${escapeHtml(c.id.loge || "")} n°${escapeHtml(c.id.numero || "")} · Rapport du trésorier ${c.y}</div></div>
+    <script>
+      (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(function(){ setTimeout(function(){ window.print(); }, 300); });
+    <\/script></body></html>`);
+  w.document.close();
+  toast("Choisissez « Enregistrer au format PDF » dans la fenêtre d'impression.");
+}
+
+// ---------- Édition Word (.docx) ----------
+async function rapportExportWord() {
+  let d;
+  try { toast("Préparation du document Word…"); d = await rapportLoadLib("docx"); }
+  catch (err) { toast("Édition Word impossible : " + err.message); return; }
+  const c = rapportCalc(getYear());
+  const t = rapportTextesSafe(c);
+  const C = RAPPORT_COUL;
+  const SERIF = "Georgia", SANS = "Arial";
+  const formatEUR = rapportEURsafe;
+  const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType,
+          BorderStyle, ShadingType, Footer, PageNumber } = d;
+  const eur = (v) => v == null ? "—" : rapportEURsafe(v);
+  const run = (text, o = {}) => new TextRun({ text, font: o.font || SANS, size: o.size || 21, bold: o.bold, italics: o.italics,
+    color: o.color || C.texte, allCaps: o.caps, characterSpacing: o.spacing });
+  const para = (children, o = {}) => new Paragraph({ children: Array.isArray(children) ? children : [children],
+    alignment: o.align, spacing: o.tight ? { after: o.after ?? 140, before: o.before ?? 0 } : { after: o.after ?? 140, before: o.before ?? 0, line: 300 }, border: o.border, indent: o.indent, bullet: o.bullet });
+  const h2 = (text) => para(run(text, { bold: true, size: 20, caps: true, spacing: 40, color: C.noir }), {
+    before: 320, after: 140, border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: C.rouge, space: 4 } } });
+  const noBorder = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+  const cell = (text, o = {}) => new TableCell({
+    children: [new Paragraph({ alignment: o.right ? AlignmentType.RIGHT : (o.center ? AlignmentType.CENTER : AlignmentType.LEFT),
+      children: [run(text, { size: o.head ? 15 : 19, bold: o.head || o.total, italics: o.italic, caps: o.head, color: o.head ? "FFFFFF" : C.texte })] })],
+    columnSpan: o.span, rowSpan: o.rowSpan,
+    shading: o.head ? { type: ShadingType.CLEAR, color: "auto", fill: C.noir } : (o.total ? { type: ShadingType.CLEAR, color: "auto", fill: "F2F2F2" } : undefined),
+    margins: { top: 70, bottom: 70, left: 100, right: 100 },
+    borders: {
+      top: o.total ? { style: BorderStyle.SINGLE, size: 12, color: C.noir } : noBorder,
+      bottom: o.total ? { style: BorderStyle.SINGLE, size: 12, color: C.noir } : { style: BorderStyle.SINGLE, size: 4, color: "E2E2E2" },
+      left: noBorder, right: noBorder,
+    },
+  });
+  const table = (rows, cols) => new Table({ rows, width: { size: 100, type: WidthType.PERCENTAGE }, columnWidths: cols });
+
+  const cotTable = table([
+    new TableRow({ tableHeader: true, children: [cell("Catégorie", { head: true, rowSpan: 2 }), cell("Tarifs", { head: true, span: 3, center: true }),
+      cell(`Perçus ${c.y}`, { head: true, span: 2, center: true }), cell(`Perçus ${c.y - 1}`, { head: true, center: true })] }),
+    new TableRow({ tableHeader: true, children: ["GLAMF", "Asso", "Total", "Nombre", "Cotisations", "Cotisations"].map(h => cell(h, { head: true, right: true })) }),
+    ...c.cotRows.map(x => new TableRow({ children: [cell(x.label, { italic: true }), cell(formatEUR(x.glamf), { right: true }), cell(formatEUR(x.asso), { right: true }),
+      cell(formatEUR(x.total), { right: true }), cell(String(x.nb), { right: true }), cell(formatEUR(x.percuN), { right: true }), cell(eur(x.percuN1), { right: true })] })),
+    new TableRow({ children: [cell("Total", { total: true, span: 4 }), cell(String(c.cotTotal.nb), { total: true, right: true }),
+      cell(formatEUR(c.cotTotal.percuN), { total: true, right: true }), cell(eur(c.cotTotal.percuN1), { total: true, right: true })] }),
+  ], [2350, 1050, 1050, 1050, 900, 1450, 1450]);
+  const depTable = table([
+    new TableRow({ tableHeader: true, children: [cell("Type de dépenses", { head: true }), cell(String(c.y), { head: true, right: true }), cell(String(c.y - 1), { head: true, right: true })] }),
+    ...c.depRows.map(x => new TableRow({ children: [cell(x.label), cell(formatEUR(x.n), { right: true }), cell(formatEUR(x.n1), { right: true })] })),
+    new TableRow({ children: [cell("Total", { total: true }), cell(formatEUR(c.depensesN), { total: true, right: true }), cell(formatEUR(c.depensesN1), { total: true, right: true })] }),
+  ]);
+  const banTable = table([
+    new TableRow({ tableHeader: true, children: [cell("Type de compte", { head: true }), cell(`Au ${formatDate(c.dateSit)}`, { head: true, right: true }),
+      cell(`Au 31/12/${c.y - 1}`, { head: true, right: true }), cell(`Au 31/12/${c.y - 2}`, { head: true, right: true }), cell(`Au 31/12/${c.y - 3}`, { head: true, right: true })] }),
+    ...c.banque.map(b => new TableRow({ children: [cell(b.label), cell(eur(b.n), { right: true }), cell(eur(b.n1), { right: true }), cell(eur(b.n2), { right: true }), cell(eur(b.n3), { right: true })] })),
+    new TableRow({ children: [cell("Total", { total: true }), ...["n", "n1", "n2", "n3"].map(k => cell(eur(c.banqueTotal[k]), { total: true, right: true }))] }),
+  ]);
+  const lines = (txt, o = {}) => String(txt || "").split("\n").filter(s => s.trim()).map(s => para(run(s, o)));
+  const note = (txt) => String(txt || "").split("\n").filter(s => s.trim()).map((s, i) =>
+    para(i === 0 && txt === c.r.reductions ? [run("À noter : ", { bold: true, color: C.noir }), run(s)] : run(s, { color: "555555" }),
+      { indent: { left: 200 }, border: { left: { style: BorderStyle.SINGLE, size: 18, color: C.rouge, space: 8 } } }));
+
+  const children = [
+    para(run(`${c.id.association || ""} · Loge ${c.id.loge || ""} n°${c.id.numero || ""}`, { size: 16, caps: true, spacing: 60, color: C.rouge }), { align: AlignmentType.CENTER, after: 120, tight: true }),
+    para(run("Rapport du trésorier", { font: SERIF, size: 52, caps: true, spacing: 40, color: C.noir }), { align: AlignmentType.CENTER, after: 60, tight: true }),
+    para(run(`Année ${c.y}`, { font: SERIF, size: 30, color: C.noir }), { align: AlignmentType.CENTER, after: 320, tight: true,
+      border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: C.rouge, space: 10 } } }),
+    para(run(t.intro)),
+    para(run(`${t.cotisations} ${t.deliberations}`)),
+    h2("Recettes issues des cotisations"), cotTable, para(run(""), { after: 60 }),
+    ...(c.r.reductions ? note(c.r.reductions) : []),
+    ...t.faits.map(f => para(run(f), { bullet: { level: 0 } })),
+    para(run(t.totalRecettes, { bold: true, color: C.noir })),
+    h2("Dépenses"), depTable, para(run(""), { after: 60 }),
+    para(run(t.solde, { font: SERIF, size: 28, color: c.soldeBudgetaire >= 0 ? C.vert : C.rouge }), {
+      indent: { left: 200 }, border: { left: { style: BorderStyle.SINGLE, size: 18, color: C.rouge, space: 8 } } }),
+    h2("Situation bancaire"), banTable, para(run(""), { after: 60 }),
+    para(run(t.dispo, { bold: true, color: C.noir })),
+    ...(c.r.cheques ? note(c.r.cheques) : []),
+    para(run(t.variation)),
+    ...(c.r.synthese ? [h2("Mot du trésorier"), ...lines(c.r.synthese)] : []),
+    ...(c.r.commentaires ? [h2("Observations"), ...lines(c.r.commentaires)] : []),
+    para(run(""), { after: 200 }),
+    ...lines(c.r.conclusion, { italics: true }),
+    para(run(t.signature), { align: AlignmentType.RIGHT, before: 300 }),
+    para(run("Le Trésorier", { bold: true, caps: true, spacing: 40, size: 18, color: C.rouge }), { align: AlignmentType.RIGHT, before: 200, after: 40 }),
+    ...(c.r.tresorier ? [para(run(c.r.tresorier, { font: SERIF, size: 26, caps: true, spacing: 20, color: C.noir }), { align: AlignmentType.RIGHT })] : []),
+  ];
+  const doc = new Document({
+    creator: "Compta Clémence", title: `Rapport du trésorier ${c.y}`,
+    styles: { default: { document: { run: { font: SANS, size: 21, color: C.texte } } } },
+    sections: [{
+      properties: { page: { margin: { top: 1000, bottom: 1000, left: 1100, right: 1100 } } },
+      footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [
+        run(`Loge ${c.id.loge || ""} n°${c.id.numero || ""} · Rapport du trésorier ${c.y} · Page `, { size: 15, caps: true, color: C.grisTexte, spacing: 20 }),
+        new TextRun({ children: [PageNumber.CURRENT], font: SANS, size: 15, color: C.grisTexte })] })] }) },
+      children,
+    }],
+  });
+  const blob = await Packer.toBlob(doc);
+  rapportDownload(blob, rapportFichier("docx"));
+  toast("Document Word généré.");
+}
+
+function rapportTextesSafe(c) {
+  const t = rapportTextes(c), fix = (x) => typeof x === "string" ? x.replace(/\u202F/g, "\u00A0") : x;
+  for (const k of Object.keys(t)) t[k] = Array.isArray(t[k]) ? t[k].map(fix) : fix(t[k]);
+  return t;
+}
+function rapportEURsafe(v) { return formatEUR(v).replace(/\u202F/g, "\u00A0"); }
+
+function rapportDownload(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// ---------- Synthèse PowerPoint pour l'Assemblée générale ----------
+async function rapportExportPPT() {
+  let PptxGenJS;
+  try { toast("Préparation de la présentation…"); PptxGenJS = await rapportLoadLib("pptx"); }
+  catch (err) { toast("Édition PowerPoint impossible : " + err.message); return; }
+  const c = rapportCalc(getYear());
+  const t = rapportTextesSafe(c);
+  const C = RAPPORT_COUL;
+  const SERIF = "Georgia", SANS = "Arial";
+  const W = 13.333, H = 7.5;
+  const eur = (v) => v == null ? "—" : rapportEURsafe(v);
+  const eur0 = (v) => v == null ? "—" : new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(v).replace(/[\u202F\u00A0]/g, "\u00A0");
+  const pptx = new PptxGenJS();
+  pptx.layout = "LAYOUT_WIDE";
+  pptx.title = `Rapport du trésorier ${c.y}`;
+  pptx.company = `Loge ${c.id.loge || ""} n°${c.id.numero || ""}`;
+  const loge = `${c.id.association || ""} · Loge ${c.id.loge || ""} n°${c.id.numero || ""}`;
+  let num = 0;
+
+  const slide = (titre, kicker) => {
+    const s = pptx.addSlide();
+    num++;
+    s.background = { color: "FFFFFF" };
+    s.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.12, h: H, fill: { color: C.rouge }, line: { color: C.rouge } });
+    s.addText((kicker || loge).toUpperCase(), { x: 0.7, y: 0.4, w: 10, h: 0.3, fontFace: SANS, fontSize: 10, color: C.rouge, charSpacing: 4 });
+    s.addText(titre.toUpperCase(), { x: 0.7, y: 0.7, w: 11.9, h: 0.8, fontFace: SERIF, fontSize: 30, color: C.noir, charSpacing: 2 });
+    s.addShape(pptx.ShapeType.rect, { x: 0.7, y: 1.55, w: 0.7, h: 0.04, fill: { color: C.rouge }, line: { color: C.rouge } });
+    s.addShape(pptx.ShapeType.rect, { x: 0, y: H - 0.45, w: W, h: 0.45, fill: { color: C.noir }, line: { color: C.noir } });
+    s.addText(`Rapport du trésorier ${c.y}`.toUpperCase(), { x: 0.7, y: H - 0.45, w: 8, h: 0.45, fontFace: SANS, fontSize: 9, color: "BBBBBB", charSpacing: 3 });
+    s.addText(String(num), { x: W - 1.2, y: H - 0.45, w: 0.7, h: 0.45, fontFace: SANS, fontSize: 9, color: "FFFFFF", align: "right" });
+    return s;
+  };
+  const kpi = (s, x, y, w, label, value, color) => {
+    s.addShape(pptx.ShapeType.rect, { x, y, w, h: 1.7, fill: { color: "F7F7F7" }, line: { color: "E2E2E2", width: 0.75 } });
+    s.addShape(pptx.ShapeType.rect, { x, y, w, h: 0.06, fill: { color: C.noir }, line: { color: C.noir } });
+    s.addText(label.toUpperCase(), { x: x + 0.25, y: y + 0.25, w: w - 0.5, h: 0.4, fontFace: SANS, fontSize: 10, color: C.grisTexte, charSpacing: 2 });
+    s.addText(value, { x: x + 0.25, y: y + 0.7, w: w - 0.5, h: 0.75, fontFace: SERIF, fontSize: 28, color: color || C.noir, fit: "shrink" });
+  };
+  const hdr = (txt, right) => ({ text: txt, options: { bold: true, color: "FFFFFF", fill: { color: C.noir }, fontSize: 11, align: right ? "right" : "left" } });
+  const tot = (txt, right) => ({ text: txt, options: { bold: true, fill: { color: "F2F2F2" }, align: right ? "right" : "left" } });
+  const tableOpts = (y, colW) => ({ x: 0.7, y, w: colW.reduce((a, b) => a + b, 0), colW, fontFace: SANS, fontSize: 12, color: C.texte,
+    border: { type: "solid", pt: 0.5, color: "DDDDDD" }, rowH: 0.42, valign: "middle", margin: 0.08 });
+  const notes = (s, txt) => s.addNotes(txt);
+
+  // 1. Titre
+  {
+    const s = pptx.addSlide(); num++;
+    s.background = { color: C.noir };
+    s.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: W, h: 0.1, fill: { color: C.rouge }, line: { color: C.rouge } });
+    s.addText(loge.toUpperCase(), { x: 0.8, y: 2.0, w: W - 1.6, h: 0.4, fontFace: SANS, fontSize: 13, color: C.rouge, charSpacing: 5, align: "center" });
+    s.addText("RAPPORT DU TRÉSORIER", { x: 0.8, y: 2.5, w: W - 1.6, h: 1.1, fontFace: SERIF, fontSize: 48, color: "FFFFFF", charSpacing: 3, align: "center" });
+    s.addText(`Exercice ${c.y}`, { x: 0.8, y: 3.6, w: W - 1.6, h: 0.6, fontFace: SERIF, fontSize: 26, color: "FFFFFF", align: "center" });
+    s.addShape(pptx.ShapeType.rect, { x: W / 2 - 0.5, y: 4.45, w: 1, h: 0.04, fill: { color: C.rouge }, line: { color: C.rouge } });
+    s.addText(`Assemblée générale ordinaire${c.r.date_ag ? " · " + rapportDateLongue(c.r.date_ag) : ""}`.toUpperCase(),
+      { x: 0.8, y: 4.75, w: W - 1.6, h: 0.4, fontFace: SANS, fontSize: 12, color: "BBBBBB", charSpacing: 4, align: "center" });
+    notes(s, t.intro);
+  }
+  // 2. L'année en bref
+  {
+    const s = slide(`L'année ${c.y} en bref`);
+    const w = 2.8, g = 0.25, x0 = 0.7;
+    kpi(s, x0, 2.2, w, "Réunions tenues", c.nbReunions != null ? String(c.nbReunions) : "—");
+    kpi(s, x0 + (w + g), 2.2, w, "Membres", String(c.cot.nbMembres));
+    kpi(s, x0 + 2 * (w + g), 2.2, w, "Total des recettes", eur0(c.recettesN));
+    kpi(s, x0 + 3 * (w + g), 2.2, w, "Solde budgétaire", eur0(c.soldeBudgetaire), c.soldeBudgetaire >= 0 ? C.vert : C.rouge);
+    s.addText([
+      { text: `${c.cot.nbAJour} membre${c.cot.nbAJour > 1 ? "s" : ""} à jour de cotisation sur ${c.cot.nbMembres}`, options: { bullet: { code: "25A0" }, breakLine: true } },
+      { text: `Disponibilités au ${formatDate(c.dateSit)} : ${eur(c.banqueTotal.n)}`, options: { bullet: { code: "25A0" } } },
+    ], { x: 0.7, y: 4.4, w: 11.9, h: 1.2, fontFace: SANS, fontSize: 16, color: C.texte, paraSpaceAfter: 8 });
+    notes(s, `${t.intro}\n${t.totalRecettes}\n${t.solde}`);
+  }
+  // 3. Cotisations
+  {
+    const s = slide("Cotisations");
+    const taux = c.cot.totalDu > 0 ? Math.round(c.cot.totalEncaisse / c.cot.totalDu * 100) : 0;
+    s.addText([
+      { text: `${taux} %`, options: { fontFace: SERIF, fontSize: 40, color: C.rouge, breakLine: true } },
+      { text: "des cotisations encaissées", options: { fontSize: 13, color: C.grisTexte, breakLine: true } },
+      { text: " ", options: { fontSize: 8, breakLine: true } },
+      { text: `${c.cot.nbAJour} / ${c.cot.nbMembres}`, options: { fontFace: SERIF, fontSize: 30, color: C.noir, breakLine: true } },
+      { text: "membres à jour", options: { fontSize: 13, color: C.grisTexte } },
+    ], { x: 0.7, y: 2.0, w: 2.8, h: 3.2, fontFace: SANS, valign: "top" });
+    const rows = [
+      [hdr("Catégorie"), hdr("GLAMF", 1), hdr("Asso", 1), hdr("Total", 1), hdr("Nombre", 1), hdr(`Perçus ${c.y}`, 1), hdr(`Perçus ${c.y - 1}`, 1)],
+      ...c.cotRows.map(x => [x.label, { text: eur(x.glamf), options: { align: "right" } }, { text: eur(x.asso), options: { align: "right" } }, { text: eur(x.total), options: { align: "right" } },
+        { text: String(x.nb), options: { align: "right" } }, { text: eur(x.percuN), options: { align: "right" } }, { text: eur(x.percuN1), options: { align: "right" } }]),
+      [tot("Total"), tot(""), tot(""), tot(""), tot(String(c.cotTotal.nb), 1), tot(eur(c.cotTotal.percuN), 1), tot(eur(c.cotTotal.percuN1), 1)],
+    ];
+    s.addTable(rows, { ...tableOpts(2.0, [2.3, 1.0, 1.0, 1.0, 0.85, 1.3, 1.3]), x: 3.8, fontSize: 11 });
+    s.addText(t.deliberations, { x: 3.8, y: 2.2 + 0.42 * (c.cotRows.length + 2) + 0.2, w: 8.8, h: 0.6, fontFace: SANS, fontSize: 12, italic: true, color: C.grisTexte });
+    notes(s, `${t.cotisations} ${t.deliberations}${c.r.reductions ? "\nÀ noter : " + c.r.reductions : ""}`);
+  }
+  // 4. Autres recettes et faits marquants
+  {
+    const s = slide("Autres recettes et faits marquants");
+    const items = [...t.faits];
+    if (c.r.reductions) items.push("À noter : " + c.r.reductions.replace(/\n/g, " "));
+    if (!items.length) items.push("Aucun fait marquant particulier à signaler pour cet exercice.");
+    s.addText(items.map((f, i) => ({ text: f, options: { bullet: { code: "25A0" }, breakLine: i < items.length - 1 } })),
+      { x: 0.7, y: 2.0, w: 11.9, h: 4.2, fontFace: SANS, fontSize: 18, color: C.texte, valign: "top", paraSpaceAfter: 14 });
+    notes(s, items.join("\n"));
+  }
+  // 5. Total des recettes
+  {
+    const s = slide("Total des recettes");
+    const labels = [], vN = [], vN1 = [];
+    labels.push("Cotisations"); vN.push(c.cotTotal.percuN); vN1.push(c.cotTotal.percuN1 || 0);
+    for (const a of c.autresRecettes) { labels.push(a.code === "740000" ? "Bienfaisance" : a.label); vN.push(a.n); vN1.push(a.n1); }
+    s.addChart(pptx.ChartType.bar, [{ name: String(c.y - 1), labels, values: vN1 }, { name: String(c.y), labels, values: vN }], {
+      x: 0.7, y: 1.9, w: 7.6, h: 4.8, barDir: "col", barGapWidthPct: 60, chartColors: ["BBBBBB", C.rouge],
+      showLegend: true, legendPos: "b", legendFontFace: SANS, legendFontSize: 11,
+      catAxisLabelFontFace: SANS, catAxisLabelFontSize: 11, valAxisLabelFontSize: 10, valAxisLabelFormatCode: "#,##0 €",
+      valGridLine: { color: "E6E6E6", size: 0.5 }, showValue: true, dataLabelFormatCode: "#,##0 €", dataLabelFontSize: 9,
+    });
+    kpi(s, 8.8, 2.2, 3.8, `Recettes ${c.y}`, eur(c.recettesN));
+    kpi(s, 8.8, 4.2, 3.8, `Recettes ${c.y - 1}`, eur(c.recettesN1), C.grisTexte);
+    notes(s, t.totalRecettes);
+  }
+  // 6. Dépenses par poste
+  {
+    const s = slide("Dépenses par poste");
+    const rows = c.depRows.filter(x => x.n > 0);
+    if (rows.length) {
+      s.addChart(pptx.ChartType.doughnut, [{ name: "Dépenses", labels: rows.map(x => x.label), values: rows.map(x => Math.round(x.n * 100) / 100) }], {
+        x: 0.5, y: 1.8, w: 5.6, h: 5.0, holeSize: 55, chartColors: [C.noir, C.rouge, "8A8A8A", C.bordeaux, "C8C8C8", "4E4E4E"],
+        showLegend: true, legendPos: "b", legendFontFace: SANS, legendFontSize: 10, showPercent: true, showValue: false, dataLabelColor: "FFFFFF", dataLabelFontSize: 10,
+      });
+    }
+    const tb = [[hdr("Poste"), hdr(String(c.y), 1), hdr(String(c.y - 1), 1)],
+      ...c.depRows.map(x => [x.label, { text: eur(x.n), options: { align: "right" } }, { text: eur(x.n1), options: { align: "right" } }]),
+      [tot("Total"), tot(eur(c.depensesN), 1), tot(eur(c.depensesN1), 1)]];
+    s.addTable(tb, { ...tableOpts(2.1, [3.0, 1.75, 1.75]), x: 6.3 });
+    notes(s, c.depRows.map(x => `${x.label} : ${eur(x.n)}`).join("\n") + `\nTotal : ${eur(c.depensesN)}`);
+  }
+  // 7. Solde budgétaire
+  {
+    const s = slide("Solde budgétaire");
+    kpi(s, 0.7, 2.3, 3.7, "Recettes", eur(c.recettesN));
+    s.addText("−", { x: 4.45, y: 2.6, w: 0.6, h: 1, fontFace: SERIF, fontSize: 40, color: C.grisTexte, align: "center" });
+    kpi(s, 5.1, 2.3, 3.7, "Dépenses", eur(c.depensesN));
+    s.addText("=", { x: 8.85, y: 2.6, w: 0.6, h: 1, fontFace: SERIF, fontSize: 40, color: C.grisTexte, align: "center" });
+    kpi(s, 9.5, 2.3, 3.2, "Solde", eur(c.soldeBudgetaire), c.soldeBudgetaire >= 0 ? C.vert : C.rouge);
+    s.addText(t.solde, { x: 0.7, y: 4.6, w: 11.9, h: 0.7, fontFace: SERIF, fontSize: 22, color: C.noir });
+    notes(s, t.solde);
+  }
+  // 8. Situation bancaire
+  {
+    const s = slide("Situation bancaire");
+    const cols = [{ k: "n3", l: `31/12/${c.y - 3}` }, { k: "n2", l: `31/12/${c.y - 2}` }, { k: "n1", l: `31/12/${c.y - 1}` }, { k: "n", l: formatDate(c.dateSit) }]
+      .filter(col => c.banqueTotal[col.k] != null);
+    const palette = [C.noir, C.rouge, "8A8A8A", C.bordeaux];
+    s.addChart(pptx.ChartType.bar, c.banque.map(b => ({ name: b.label, labels: cols.map(col => col.l), values: cols.map(col => b[col.k] || 0) })), {
+      x: 0.7, y: 1.9, w: 7.4, h: 4.8, barDir: "col", barGrouping: "stacked", barGapWidthPct: 70, chartColors: palette.slice(0, c.banque.length),
+      showLegend: true, legendPos: "b", legendFontFace: SANS, legendFontSize: 11, catAxisLabelFontSize: 11, valAxisLabelFontSize: 10,
+      valAxisLabelFormatCode: "#,##0 €", valGridLine: { color: "E6E6E6", size: 0.5 },
+    });
+    kpi(s, 8.6, 2.2, 4.0, `Disponibilités au ${formatDate(c.dateSit)}`, eur(c.banqueTotal.n));
+    s.addText([
+      ...c.banque.map(b => ({ text: `${b.label} : ${eur(b.n)}`, options: { bullet: { code: "25A0" }, breakLine: true } })),
+      { text: `Variation depuis le 31/12/${c.y - 1} : ${c.variationBanque >= 0 ? "+" : "−"}${eur(Math.abs(c.variationBanque))}`, options: { bullet: { code: "25A0" } } },
+    ], { x: 8.6, y: 4.1, w: 4.2, h: 1.9, fontFace: SANS, fontSize: 13, color: C.texte, valign: "top", paraSpaceAfter: 6 });
+    notes(s, `${t.dispo}\n${t.variation}${c.r.cheques ? "\n" + c.r.cheques : ""}`);
+  }
+  // 9. Points d'attention et perspectives
+  {
+    const s = slide(`Points d'attention et perspectives ${c.y + 1}`);
+    const att = [];
+    if (c.r.cheques) att.push(c.r.cheques.replace(/\n/g, " "));
+    if (c.cot.resteAEncaisser > 0) att.push(`Cotisations restant à encaisser : ${eur(c.cot.resteAEncaisser)} (${c.cot.enRetard.length} membre${c.cot.enRetard.length > 1 ? "s" : ""}).`);
+    att.push(c.sommesDuesGlamf > 0 ? `Sommes dues à la GLAMF : ${eur(c.sommesDuesGlamf)}.` : "Aucune somme restant due à la GLAMF.");
+    const persp = [];
+    if (c.budgetSuivant) {
+      persp.push(`Budget prévisionnel ${c.y + 1} : ${eur(c.budgetSuivant.recettes)} de recettes pour ${eur(c.budgetSuivant.depenses)} de dépenses.`);
+    } else persp.push(`Budget prévisionnel ${c.y + 1} à établir dans l'onglet Budget.`);
+    if (c.r.commentaires) persp.push(c.r.commentaires.replace(/\n/g, " "));
+    const block = (x, titre, items) => {
+      s.addText(titre.toUpperCase(), { x, y: 1.95, w: 5.8, h: 0.4, fontFace: SANS, fontSize: 12, bold: true, color: C.noir, charSpacing: 3 });
+      s.addShape(pptx.ShapeType.rect, { x, y: 2.38, w: 0.5, h: 0.035, fill: { color: C.rouge }, line: { color: C.rouge } });
+      s.addText(items.map((f, i) => ({ text: f, options: { bullet: { code: "25A0" }, breakLine: i < items.length - 1 } })),
+        { x, y: 2.55, w: 5.8, h: 3.9, fontFace: SANS, fontSize: 15, color: C.texte, valign: "top", paraSpaceAfter: 10 });
+    };
+    block(0.7, "Points d'attention", att);
+    block(6.9, `Perspectives ${c.y + 1}`, persp);
+    notes(s, [...att, ...persp].join("\n"));
+  }
+  // 10. Remerciements et quitus
+  {
+    const s = pptx.addSlide(); num++;
+    s.background = { color: C.noir };
+    s.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: W, h: 0.1, fill: { color: C.rouge }, line: { color: C.rouge } });
+    s.addText("MERCI", { x: 0.8, y: 1.6, w: W - 1.6, h: 1.0, fontFace: SERIF, fontSize: 48, color: "FFFFFF", charSpacing: 6, align: "center" });
+    s.addText(String(c.r.conclusion || "").replace(/\n/g, " "), { x: 1.5, y: 2.75, w: W - 3, h: 1.1, fontFace: SERIF, fontSize: 18, italic: true, color: "DDDDDD", align: "center" });
+    s.addShape(pptx.ShapeType.rect, { x: W / 2 - 0.5, y: 4.1, w: 1, h: 0.04, fill: { color: C.rouge }, line: { color: C.rouge } });
+    s.addText("VOTE DU QUITUS AU TRÉSORIER", { x: 0.8, y: 4.4, w: W - 1.6, h: 0.5, fontFace: SANS, fontSize: 16, bold: true, color: "FFFFFF", charSpacing: 4, align: "center" });
+    s.addText(`${t.signature}${c.r.tresorier ? " · Le Trésorier, " + c.r.tresorier : ""}`, { x: 0.8, y: 5.2, w: W - 1.6, h: 0.4, fontFace: SANS, fontSize: 12, color: "AAAAAA", align: "center" });
+    notes(s, `${c.r.conclusion}\nJe soumets ce rapport à votre approbation et vous propose de voter le quitus au trésorier.`);
+  }
+
+  const blob = await pptx.write({ outputType: "blob" });
+  rapportDownload(blob, rapportFichier("pptx"));
+  toast("Présentation PowerPoint générée.");
 }
 
 function printFinances() {
