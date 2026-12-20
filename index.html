@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Trésorerie - Loge Clémence n°292</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Playfair+Display:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   :root {
     --primary: #1e3a5f;
@@ -374,13 +377,213 @@
   html[data-role="consultation"] #main .switch,
   html[data-role="consultation"] .role-hide { display:none !important; }
   .role-badge { font-size:11px; background:rgba(255,255,255,0.18); color:#fff; padding:3px 9px; border-radius:999px; }
+
+  /* =====================================================================
+     CHARTE GRAPHIQUE « ALLIANCE » (inspirée de alliance.fm)
+     Polices : Noto Sans (texte) + Playfair Display (titres)
+     Couleurs : noir #171717, gris #333 / #ECECEC, rouge #C52E27, bordeaux #7A140F
+     Angles droits, capitales espacées pour les libellés
+     ===================================================================== */
+  :root {
+    --primary: #171717;
+    --primary-dark: #000000;
+    --accent: #C52E27;
+    --accent-dark: #7A140F;
+    --bg: #ECECEC;
+    --card-bg: #ffffff;
+    --border: #DCDCDC;
+    --text: #333333;
+    --muted: #707070;
+    --green: #2E7D4F;
+    --red: #C52E27;
+    --serif: "Playfair Display", Georgia, "Times New Roman", serif;
+    --sans: "Noto Sans", Helvetica, Arial, sans-serif;
+  }
+  body { font-family: var(--sans); font-size: 14px; color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
+  h1, h2, h3 { letter-spacing: .5px; }
+
+  /* --- En-tête blanc, façon alliance.fm --- */
+  header.topbar {
+    background: #fff; color: var(--primary);
+    padding: 16px 28px; border-bottom: 1px solid var(--border);
+    box-shadow: 0 2px 10px rgba(0,0,0,.04);
+  }
+  header.topbar h1 {
+    font-family: var(--serif); font-size: 24px; font-weight: 500; letter-spacing: 1px; color: var(--primary);
+    display: flex; align-items: center; gap: 14px;
+  }
+  header.topbar h1::before {
+    content: ""; display: inline-block; width: 4px; height: 30px; background: var(--accent);
+  }
+  header.topbar .sub {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 2px; color: var(--muted); opacity: 1;
+    margin-top: 4px; padding-left: 18px;
+  }
+  .topbar-actions { align-items: center; gap: 6px; }
+  .exercice-select { color: var(--primary); text-transform: uppercase; letter-spacing: 2px; font-size: 11px; }
+  .exercice-select select { border-color: var(--primary); }
+  .topbar-actions .btn.ghost,
+  .topbar-actions .btn.ghost[style] {
+    background: var(--primary) !important; color: #fff !important; border: 1px solid var(--primary) !important;
+  }
+  .topbar-actions .btn.ghost:hover { background: var(--accent) !important; border-color: var(--accent) !important; }
+  .role-badge:empty { display: none; }
+  .role-badge { background: transparent; color: var(--accent); border: 1px solid var(--accent); text-transform: uppercase; letter-spacing: 1.5px; font-size: 10px; border-radius: 0; }
+
+  /* --- Onglets : bandeau noir, capitales espacées --- */
+  nav.tabs { background: var(--primary); padding: 0 16px; }
+  nav.tabs button {
+    color: rgba(255,255,255,.7); font-size: 11px; font-weight: 500;
+    text-transform: uppercase; letter-spacing: 2px; padding: 15px 18px;
+    border-bottom: 3px solid transparent;
+  }
+  nav.tabs button:hover { color: #fff; }
+  nav.tabs button.active { color: #fff; background: transparent; border-bottom-color: var(--accent); }
+
+  main { padding: 28px 20px; }
+
+  /* --- Cartes : angles droits, titres sobres soulignés de rouge --- */
+  .card, .acct-card, .modal, .login-card, .justif-item, .compte-tabs button { border-radius: 0; }
+  .card { border: 1px solid var(--border); padding: 20px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+  .card h2 {
+    font-family: var(--sans); font-size: 12px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 2px; color: var(--primary); padding-bottom: 10px; margin-bottom: 14px;
+    border-bottom: 1px solid var(--border); position: relative;
+  }
+  .card h2::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 36px; height: 2px; background: var(--accent); }
+
+  .dashboard-header .dashboard-title h2 {
+    font-family: var(--serif); font-size: 34px; font-weight: 500; letter-spacing: 2px; text-transform: uppercase; color: var(--primary);
+  }
+  .dashboard-header .dashboard-title h2::after {
+    content: ""; display: block; width: 50px; height: 2px; background: var(--accent); margin: 12px auto 0;
+  }
+
+  .kpi-label { font-size: 10px; letter-spacing: 2px; color: var(--muted); font-weight: 500; }
+  .kpi-value { font-family: var(--serif); font-size: 26px; font-weight: 500; color: var(--primary); letter-spacing: .5px; }
+  .progress { border-radius: 0; height: 4px; background: #E4E4E4; }
+  .progress > div { background: var(--accent); }
+
+  /* --- Tableaux --- */
+  table.data { font-size: 13px; font-variant-numeric: tabular-nums; }
+  table.data th {
+    font-size: 10px; letter-spacing: 1.5px; font-weight: 600; color: var(--primary);
+    border-bottom: 2px solid var(--primary); background: transparent;
+  }
+  table.data tbody tr:hover { background: #F7F7F7; }
+  tr.total-row td { background: #F2F2F2; border-top: 2px solid var(--primary); border-bottom: 2px solid var(--primary); }
+  table.data.budget tr.total-row { background: #F2F2F2; }
+  th.sortable:hover { color: var(--accent); }
+  .row-num { color: var(--accent); }
+
+  /* --- Champs --- */
+  input, select, textarea, .filter-bar input, .filter-bar select, .cat-inline, .pagination select { border-radius: 0; border-color: #CFCFCF; font-family: var(--sans); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(197,46,39,.18); }
+  .form-row label, .filter-bar label { text-transform: uppercase; letter-spacing: 1.5px; font-size: 10px; color: var(--primary); }
+
+  /* --- Boutons : noirs, carrés, capitales espacées --- */
+  button.btn {
+    border-radius: 0; background: var(--primary); font-family: var(--sans);
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.5px;
+    padding: 9px 16px; transition: background .15s, color .15s, border-color .15s;
+  }
+  button.btn:hover { background: var(--accent); }
+  button.btn.accent { background: var(--accent); }
+  button.btn.accent:hover { background: var(--accent-dark); }
+  button.btn.ghost { background: #fff; color: var(--primary); border: 1px solid var(--primary); }
+  button.btn.ghost:hover { background: var(--primary); color: #fff; }
+  button.btn.danger { background: var(--accent-dark); }
+  button.btn.danger:hover { background: #5a0e0a; }
+  button.btn.sm { padding: 5px 10px; font-size: 10px; letter-spacing: 1px; }
+  button.icon-btn:hover { color: var(--accent); }
+
+  /* --- Puces, badges, filtres --- */
+  .badge, .pill, .chips button, .compte-tabs .cnt { border-radius: 2px; letter-spacing: .5px; }
+  .chips button { background: #fff; border-color: #CFCFCF; text-transform: uppercase; font-size: 10px; letter-spacing: 1.5px; }
+  .chips button:hover { border-color: var(--primary); background: #fff; }
+  .compte-tabs button { text-transform: uppercase; letter-spacing: 1.5px; font-size: 11px; }
+  .compte-tabs button.active { background: var(--primary); border-color: var(--primary); }
+  .compte-tabs .cnt { background: var(--accent); }
+  .switch input:checked + .track { background: var(--accent); }
+
+  /* --- Comptes bancaires --- */
+  .acct-card { border-top: 3px solid var(--primary); }
+  .acct-card .acct-top h3 { font-family: var(--serif); font-weight: 500; font-size: 22px; letter-spacing: 1px; }
+  .acct-solde { font-family: var(--serif); font-weight: 500; letter-spacing: .5px; }
+  .acct-metrics .lbl { text-transform: uppercase; letter-spacing: 1.5px; font-size: 10px; }
+
+  /* --- Fenêtres, notifications, bandeau sauvegarde --- */
+  .modal-bg { background: rgba(23,23,23,.72); }
+  .modal { border-top: 3px solid var(--accent); padding: 24px; }
+  .modal h3 { font-family: var(--serif); font-weight: 500; font-size: 22px; letter-spacing: 1px; color: var(--primary); }
+  .toast { background: var(--primary); border-left: 3px solid var(--accent); border-radius: 0; letter-spacing: .3px; }
+  .backup-banner { background: #F7F1E6; color: #6b4a12; border-bottom: 1px solid #E8DCC4; letter-spacing: .3px; }
+  .backup-banner.ok { background: #EEF4EF; color: #2E5E3F; border-bottom: 1px solid #D3E3D7; }
+
+  /* --- Écran de connexion : fond noir, carte blanche --- */
+  body:has(#login-screen:not([style*="none"])) { background: var(--primary); }
+  .login-card {
+    margin: 12vh auto 0; max-width: 400px; padding: 40px 36px 30px;
+    border-top: 3px solid var(--accent); box-shadow: 0 20px 60px rgba(0,0,0,.45);
+  }
+  .login-card .login-kicker { font-size: 10px; letter-spacing: 3px; text-transform: uppercase; color: var(--accent); margin: 0 0 10px; }
+  .login-card h1 { font-family: var(--serif); font-weight: 500; font-size: 26px; letter-spacing: 1px; line-height: 1.25; color: var(--primary); margin: 0 0 6px; }
+  .login-card h1::after { content: ""; display: block; width: 40px; height: 2px; background: var(--accent); margin: 16px auto 4px; }
+  .login-card input { text-align: left; padding: 10px 12px; font-size: 14px; }
+  .login-card .btn { padding: 12px 16px; font-size: 12px; letter-spacing: 2.5px; }
+
+  /* --- Pied de page noir --- */
+  .footer-note {
+    background: var(--primary); color: rgba(255,255,255,.6); margin: 40px 0 0; padding: 26px 20px;
+    font-size: 11px; letter-spacing: 1px;
+  }
+  .footer-note .footer-brand { display: block; font-family: var(--serif); color: #fff; font-size: 15px; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 6px; }
+
+  /* --- Mode sombre, adapté à la charte --- */
+  html[data-theme="dark"] {
+    --primary:#0B0B0B; --primary-dark:#000; --accent:#E0473F; --accent-dark:#9A1C16;
+    --bg:#121212; --card-bg:#1C1C1C; --border:#2E2E2E; --text:#E6E6E6; --muted:#9A9A9A;
+    --green:#4CAF78; --red:#E0473F;
+  }
+  html[data-theme="dark"] header.topbar { background: #1C1C1C; border-bottom-color: #2E2E2E; }
+  html[data-theme="dark"] header.topbar h1, html[data-theme="dark"] .exercice-select { color: #F2F2F2; }
+  html[data-theme="dark"] .topbar-actions .btn.ghost,
+  html[data-theme="dark"] .topbar-actions .btn.ghost[style] { background: #2A2A2A !important; border-color: #3A3A3A !important; color:#fff !important; }
+  html[data-theme="dark"] .card h2, html[data-theme="dark"] .kpi-value,
+  html[data-theme="dark"] .dashboard-header .dashboard-title h2, html[data-theme="dark"] .modal h3,
+  html[data-theme="dark"] table.data th, html[data-theme="dark"] .form-row label { color: #F2F2F2; }
+  html[data-theme="dark"] table.data th { border-bottom-color: #555; background: transparent; }
+  html[data-theme="dark"] table.data tbody tr:hover { background: #242424; }
+  html[data-theme="dark"] tr.total-row td { background: #242424; border-color: #555; }
+  html[data-theme="dark"] button.btn { background: #2A2A2A; }
+  html[data-theme="dark"] button.btn:hover, html[data-theme="dark"] button.btn.accent { background: var(--accent); }
+  html[data-theme="dark"] .chips button { background: #1C1C1C; }
+  html[data-theme="dark"] .acct-card { border-top-color: var(--accent); }
+  html[data-theme="dark"] .modal { background: #1C1C1C; color: var(--text); }
+  html[data-theme="dark"] .backup-banner { background:#2A2418; color:#E8CF9A; border-bottom-color:#3A3122; }
+  html[data-theme="dark"] .backup-banner.ok { background:#18261D; color:#9FD3B0; border-bottom-color:#22382A; }
+  html[data-theme="dark"] .footer-note { background: #000; }
+
+  /* --- Liens et finitions --- */
+  #main a { color: var(--text); text-decoration: none; border-bottom: 1px solid rgba(197,46,39,.45); }
+  #main a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+  html[data-theme="dark"] .progress { background: #2E2E2E; }
+  html[data-theme="dark"] input, html[data-theme="dark"] select, html[data-theme="dark"] textarea,
+  html[data-theme="dark"] .cat-inline, html[data-theme="dark"] .filter-bar input, html[data-theme="dark"] .filter-bar select { background: #141414; border-color: #333; }
+
+  @media (max-width: 700px) {
+    header.topbar { padding: 14px 16px; }
+    header.topbar h1 { font-size: 19px; }
+    .dashboard-header .dashboard-title h2 { font-size: 24px; }
+  }
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
 <div id="login-screen" class="login-card">
-  <h1>Trésorerie — Loge Clémence n°292</h1>
+  <p class="login-kicker">Trésorerie</p>
+  <h1>Loge Clémence n°292</h1>
   <p class="muted" style="font-size:13px;">Connectez-vous avec votre <strong>numéro de membre</strong> et votre mot de passe.</p>
   <input id="login-user" placeholder="Numéro de membre (identifiant)" autocomplete="username">
   <div class="pw-wrap">
@@ -422,7 +625,7 @@
   <nav class="tabs" id="tabs"></nav>
   <main id="main"></main>
   <div id="printable" class="printable"></div>
-  <p class="footer-note">Données stockées localement dans ce navigateur. Pensez à exporter régulièrement une sauvegarde JSON.</p>
+  <p class="footer-note"><span class="footer-brand">Loge Clémence n°292</span>Données stockées localement dans ce navigateur. Pensez à exporter régulièrement une sauvegarde JSON.</p>
 </div>
 
 <script>
