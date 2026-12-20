@@ -5233,7 +5233,8 @@ function bilan() {
     reportAnterieur, resultatExercice: resultat,
     sommesDuesGlamf: 0, sommesDiversesDues: 0, total: 0,
   };
-  passifN.total = passifN.reportAnterieur + passifN.resultatExercice + passifN.sommesDuesGlamf + passifN.sommesDiversesDues;
+  // Le report à nouveau n'est plus présenté au passif du bilan (ni compté dans le total).
+  passifN.total = passifN.resultatExercice + passifN.sommesDuesGlamf + passifN.sommesDiversesDues;
 
   const prev = DB.config.exercice_precedent_resultat;
   const actifN1 = {
@@ -5249,7 +5250,7 @@ function bilan() {
     reportAnterieur: prev.report_anterieur, resultatExercice: prev.resultat,
     sommesDuesGlamf: prev.dettes_glamf, sommesDiversesDues: 0, total: 0,
   };
-  passifN1.total = passifN1.reportAnterieur + passifN1.resultatExercice + passifN1.sommesDuesGlamf;
+  passifN1.total = passifN1.resultatExercice + passifN1.sommesDuesGlamf;
 
   return { actifN, passifN, actifN1, passifN1 };
 }
@@ -6969,7 +6970,6 @@ function renderFinances() {
       <div class="table-wrap"><table class="data">
         <thead><tr><th>Poste</th><th class="text-right">${id.exercice_actuel}</th><th class="text-right">${id.exercice_precedent}</th></tr></thead>
         <tbody>
-          <tr><td>Report à nouveau</td><td class="text-right">${formatEUR(b.passifN.reportAnterieur)}</td><td class="text-right muted">${formatEUR(b.passifN1.reportAnterieur)}</td></tr>
           <tr><td>Résultat de l'exercice</td><td class="text-right ${b.passifN.resultatExercice >= 0 ? "pos" : "neg"}">${formatEUR(b.passifN.resultatExercice)}</td><td class="text-right muted">${formatEUR(b.passifN1.resultatExercice)}</td></tr>
           <tr><td>Sommes dues GLAMF</td><td class="text-right">${formatEUR(b.passifN.sommesDuesGlamf)}</td><td class="text-right muted">${formatEUR(b.passifN1.sommesDuesGlamf)}</td></tr>
           <tr><td>Sommes diverses dues</td><td class="text-right">${formatEUR(b.passifN.sommesDiversesDues)}</td><td class="text-right muted">${formatEUR(b.passifN1.sommesDiversesDues)}</td></tr>
@@ -7349,27 +7349,44 @@ function rapportCalc(year) {
   const tarifs = DB.config.tarifs || {};
   const prev = DB.config.exercice_precedent_resultat || { produits: {}, charges: {} };
   const cot = syntheseCotisations(String(y));
-  const hasN1Cotis = !!DB.cotisations[String(y - 1)];
 
-  // --- Cotisations par catégorie ---
+  // --- Cotisations par catégorie : uniquement le journal de banque ---
+  // Montants = ventilation analytique « cotisations » (comptes 705xxx) des écritures de l'année ;
+  // catégorie = celle du membre rapproché à l'écriture, sinon ligne « non rapprochées ».
+  const cotisJournal = (yy) => {
+    const parCat = {}; let nonRappro = 0, total = 0, nbEcritures = 0;
+    for (const e of journalForYear(String(yy))) {
+      const mt = (e.analytique || []).filter(a => RAPPORT_CODES_COTISATIONS.includes(a.compte)).reduce((s, a) => s + (Number(a.montant) || 0), 0);
+      if (!mt) continue;
+      nbEcritures++; total += mt;
+      const m = e.membreId != null ? DB.membres.find(x => x.id === e.membreId) : null;
+      if (m) parCat[m.categorie] = (parCat[m.categorie] || 0) + mt; else nonRappro += mt;
+    }
+    return { parCat, nonRappro, total, nbEcritures };
+  };
+  const jN = cotisJournal(y), jN1 = cotisJournal(y - 1);
+  const hasJN1 = jN1.nbEcritures > 0;
+  const prevCotisTotal = RAPPORT_CODES_COTISATIONS.reduce((s, cd) => s + (Number(prev.produits?.[cd]) || 0), 0);
   const cotRows = [];
   for (const cat of Object.keys(tarifs)) {
     const t = tarifs[cat];
     const glamf = (Number(t.glamf_capitations) || 0) + (Number(t.glamf_droits) || 0) + (Number(t.glamf_autres) || 0);
     const total = Number(t.total) || 0;
-    const membresCat = DB.membres.filter(m => m.categorie === cat);
-    const nb = membresCat.filter(m => membreCotisant(m, y)).length;
-    const percuN = membresCat.reduce((s, m) => s + totalEncaisseMembre(m.id, String(y)), 0);
-    let percuN1 = rapportNum(r.n1_cotis?.[cat]);
-    const percuN1Auto = hasN1Cotis ? membresCat.reduce((s, m) => s + totalEncaisseMembre(m.id, String(y - 1)), 0) : null;
-    if (percuN1 == null) percuN1 = percuN1Auto;
+    const nb = DB.membres.filter(m => m.categorie === cat && membreCotisant(m, y)).length;
+    const percuN = jN.parCat[cat] || 0;
+    const percuN1 = hasJN1 ? (jN1.parCat[cat] || 0) : null;
     if (nb === 0 && percuN === 0 && !percuN1) continue;
-    cotRows.push({ cat, label: t.label || cat, glamf, asso: total - glamf, total, nb, percuN, percuN1, percuN1Auto });
+    cotRows.push({ cat, label: t.label || cat, glamf, asso: total - glamf, total, nb, percuN, percuN1 });
+  }
+  if (Math.abs(jN.nonRappro) >= 0.01 || (hasJN1 && Math.abs(jN1.nonRappro) >= 0.01)) {
+    cotRows.push({ cat: "_nr", label: "Non rapprochées à un membre", glamf: null, asso: null, total: null, nb: null,
+      percuN: jN.nonRappro, percuN1: hasJN1 ? jN1.nonRappro : null, nonRappro: true });
   }
   const cotTotal = {
-    nb: cotRows.reduce((s, x) => s + x.nb, 0),
-    percuN: cotRows.reduce((s, x) => s + x.percuN, 0),
-    percuN1: cotRows.some(x => x.percuN1 != null) ? cotRows.reduce((s, x) => s + (x.percuN1 || 0), 0) : null,
+    nb: cotRows.reduce((s, x) => s + (x.nb || 0), 0),
+    percuN: jN.total,
+    // N-1 : journal de l'année précédente s'il est présent, sinon total comptabilisé de l'exercice précédent.
+    percuN1: hasJN1 ? jN1.total : (prevCotisTotal || null),
   };
 
   // --- Autres recettes (dont enveloppe de bienfaisance) ---
@@ -7421,7 +7438,7 @@ function rapportCalc(year) {
   } : null;
 
   return {
-    y, r, id, cot, cotRows, cotTotal, autresRecettes, recettesN, recettesN1, cotisComptabilisees,
+    y, r, id, cot, cotRows, cotTotal, autresRecettes, recettesN, recettesN1, cotisComptabilisees, cotisNonRappro: jN.nonRappro,
     depRows, depensesN, depensesN1, soldeBudgetaire, banque, banqueTotal, dateSit,
     variationBanque: banqueTotal.n - banqueTotal.n1,
     sommesDuesGlamf: bilan().passifN.sommesDuesGlamf || 0,
@@ -7487,7 +7504,7 @@ function rapportDocumentHTML(c) {
         <tr><th class="r">GLAMF</th><th class="r">Asso</th><th class="r">Total</th><th class="r">Nombre</th><th class="r">Cotisations</th><th class="r">Cotisations</th></tr>
       </thead>
       <tbody>
-        ${c.cotRows.map(x => `<tr><td><em>${e(x.label)}</em></td><td class="r">${formatEUR(x.glamf)}</td><td class="r">${formatEUR(x.asso)}</td><td class="r">${formatEUR(x.total)}</td><td class="r">${x.nb}</td><td class="r">${formatEUR(x.percuN)}</td><td class="r">${eur(x.percuN1)}</td></tr>`).join("")}
+        ${c.cotRows.map(x => `<tr><td><em>${e(x.label)}</em></td><td class="r">${eur(x.glamf)}</td><td class="r">${eur(x.asso)}</td><td class="r">${eur(x.total)}</td><td class="r">${x.nb ?? "—"}</td><td class="r">${formatEUR(x.percuN)}</td><td class="r">${eur(x.percuN1)}</td></tr>`).join("")}
         <tr class="rp-total"><td colspan="4">Total</td><td class="r">${c.cotTotal.nb}</td><td class="r">${formatEUR(c.cotTotal.percuN)}</td><td class="r">${eur(c.cotTotal.percuN1)}</td></tr>
       </tbody>
     </table>
@@ -7562,7 +7579,6 @@ function renderRapport() {
   const r = c.r;
   const e = escapeHtml;
   const ro = canEdit() ? "" : "disabled";
-  const ecartCotis = Math.round((c.cotisComptabilisees - c.cotTotal.percuN) * 100) / 100;
   const field = (key, label, type = "text", ph = "") =>
     `<div class="form-row"><label for="rp-${key}">${label}</label><input id="rp-${key}" type="${type}" value="${e(r[key])}" placeholder="${e(ph)}" ${ro}></div>`;
   const area = (key, label, ph = "", rows = 3) =>
@@ -7589,7 +7605,7 @@ function renderRapport() {
       <div><p class="kpi-label">Solde budgétaire</p><p class="kpi-value ${c.soldeBudgetaire >= 0 ? "pos" : "neg"}" style="color:${c.soldeBudgetaire >= 0 ? "var(--green)" : "var(--red)"}">${formatEUR(c.soldeBudgetaire)}</p></div>
       <div><p class="kpi-label">Disponibilités au ${formatDate(c.dateSit)}</p><p class="kpi-value">${formatEUR(c.banqueTotal.n)}</p></div>
     </div>
-    ${Math.abs(ecartCotis) >= 0.01 ? `<p class="rp-hint">ℹ Contrôle : les cotisations comptabilisées au journal (${formatEUR(c.cotisComptabilisees)}) diffèrent de ${formatEUR(Math.abs(ecartCotis))} des encaissements saisis dans l'onglet Cotisations (${formatEUR(c.cotTotal.percuN)}). Le rapport reprend les encaissements de l'onglet Cotisations.</p>` : ""}
+    <p class="rp-hint">ℹ Les cotisations du rapport proviennent uniquement du journal de banque (ventilation « cotisations »)${Math.abs(c.cotisNonRappro) >= 0.01 ? ` ; ${formatEUR(c.cotisNonRappro)} ne sont rapprochées à aucun membre et figurent sur la ligne « Non rapprochées à un membre ». Rapprochez-les depuis la fiche du membre (onglet Cotisations) pour les ventiler par catégorie.` : "."}</p>
   </div>
 
   <div class="grid cols-2" style="align-items:start;">
@@ -7610,11 +7626,7 @@ function renderRapport() {
     </div>
     <div class="card">
       <h2>Comparatifs et textes</h2>
-      <p class="rp-hint" style="margin:0 0 8px;">Perçus ${year - 1} par catégorie : ${DB.cotisations[String(year - 1)] ? "calculés depuis l'outil — saisir une valeur pour la remplacer." : "absents de l'outil — à saisir."}</p>
-      <div class="form-grid">
-        ${c.cotRows.map(x => `<div class="form-row"><label for="rp-n1-${x.cat}">Perçus ${year - 1} — ${e(x.label)}</label><input id="rp-n1-${x.cat}" type="number" step="0.01" value="${e(r.n1_cotis?.[x.cat] ?? "")}" placeholder="${x.percuN1Auto != null ? x.percuN1Auto.toFixed(2) : ""}" ${ro}></div>`).join("")}
-      </div>
-      <p class="rp-hint" style="margin:10px 0 8px;">Soldes bancaires des années antérieures (au 31/12) :</p>
+      <p class="rp-hint" style="margin:0 0 8px;">Soldes bancaires des années antérieures (au 31/12) :</p>
       <div class="form-grid">
         ${[c.y - 2, c.y - 3].flatMap(yy => c.banque.map(b => `<div class="form-row"><label for="rp-h-${yy}-${e(b.key)}">${e(b.label)} au 31/12/${yy}</label><input id="rp-h-${yy}-${e(b.key)}" data-year="${yy}" data-compte="${e(b.key)}" class="rp-hist" type="number" step="0.01" value="${e(r.historique?.[String(yy)]?.[b.key] ?? "")}" ${ro}></div>`)).join("")}
       </div>
@@ -7640,11 +7652,6 @@ function saveRapport() {
   const val = (k) => { const el = document.getElementById("rp-" + k); return el ? el.value : r[k]; };
   for (const k of ["nb_reunions", "nouveaux_membres", "date_situation", "loyer_detail", "lieu", "date_signature",
                    "tresorier", "date_ag", "reductions", "cheques", "synthese", "commentaires", "conclusion"]) r[k] = val(k);
-  r.n1_cotis = r.n1_cotis || {};
-  for (const cat of Object.keys(DB.config.tarifs || {})) {
-    const el = document.getElementById("rp-n1-" + cat);
-    if (el) r.n1_cotis[cat] = el.value;
-  }
   r.historique = r.historique || {};
   document.querySelectorAll(".rp-hist").forEach(el => {
     const yy = el.dataset.year;
@@ -7727,8 +7734,8 @@ async function rapportExportWord() {
     new TableRow({ tableHeader: true, children: [cell("Catégorie", { head: true, rowSpan: 2 }), cell("Tarifs", { head: true, span: 3, center: true }),
       cell(`Perçus ${c.y}`, { head: true, span: 2, center: true }), cell(`Perçus ${c.y - 1}`, { head: true, center: true })] }),
     new TableRow({ tableHeader: true, children: ["GLAMF", "Asso", "Total", "Nombre", "Cotisations", "Cotisations"].map(h => cell(h, { head: true, right: true })) }),
-    ...c.cotRows.map(x => new TableRow({ children: [cell(x.label, { italic: true }), cell(formatEUR(x.glamf), { right: true }), cell(formatEUR(x.asso), { right: true }),
-      cell(formatEUR(x.total), { right: true }), cell(String(x.nb), { right: true }), cell(formatEUR(x.percuN), { right: true }), cell(eur(x.percuN1), { right: true })] })),
+    ...c.cotRows.map(x => new TableRow({ children: [cell(x.label, { italic: true }), cell(eur(x.glamf), { right: true }), cell(eur(x.asso), { right: true }),
+      cell(eur(x.total), { right: true }), cell(x.nb == null ? "—" : String(x.nb), { right: true }), cell(formatEUR(x.percuN), { right: true }), cell(eur(x.percuN1), { right: true })] })),
     new TableRow({ children: [cell("Total", { total: true, span: 4 }), cell(String(c.cotTotal.nb), { total: true, right: true }),
       cell(formatEUR(c.cotTotal.percuN), { total: true, right: true }), cell(eur(c.cotTotal.percuN1), { total: true, right: true })] }),
   ], [2350, 1050, 1050, 1050, 900, 1450, 1450]);
@@ -7880,7 +7887,7 @@ async function rapportExportPPT() {
   // 3. Cotisations
   {
     const s = slide("Cotisations");
-    const taux = c.cot.totalDu > 0 ? Math.round(c.cot.totalEncaisse / c.cot.totalDu * 100) : 0;
+    const taux = c.cot.totalDu > 0 ? Math.round(c.cotTotal.percuN / c.cot.totalDu * 100) : 0;
     s.addText([
       { text: `${taux} %`, options: { fontFace: SERIF, fontSize: 40, color: C.rouge, breakLine: true } },
       { text: "des cotisations encaissées", options: { fontSize: 13, color: C.grisTexte, breakLine: true } },
@@ -7891,7 +7898,7 @@ async function rapportExportPPT() {
     const rows = [
       [hdr("Catégorie"), hdr("GLAMF", 1), hdr("Asso", 1), hdr("Total", 1), hdr("Nombre", 1), hdr(`Perçus ${c.y}`, 1), hdr(`Perçus ${c.y - 1}`, 1)],
       ...c.cotRows.map(x => [x.label, { text: eur(x.glamf), options: { align: "right" } }, { text: eur(x.asso), options: { align: "right" } }, { text: eur(x.total), options: { align: "right" } },
-        { text: String(x.nb), options: { align: "right" } }, { text: eur(x.percuN), options: { align: "right" } }, { text: eur(x.percuN1), options: { align: "right" } }]),
+        { text: x.nb == null ? "—" : String(x.nb), options: { align: "right" } }, { text: eur(x.percuN), options: { align: "right" } }, { text: eur(x.percuN1), options: { align: "right" } }]),
       [tot("Total"), tot(""), tot(""), tot(""), tot(String(c.cotTotal.nb), 1), tot(eur(c.cotTotal.percuN), 1), tot(eur(c.cotTotal.percuN1), 1)],
     ];
     s.addTable(rows, { ...tableOpts(2.0, [2.3, 1.0, 1.0, 1.0, 0.85, 1.3, 1.3]), x: 3.8, fontSize: 11 });
@@ -8027,7 +8034,6 @@ function printFinances() {
     </tbody></table>
     <table class="data" style="margin-top:8px;"><thead><tr><th>Passif</th><th class="text-right">${id.exercice_actuel}</th><th class="text-right">${id.exercice_precedent}</th></tr></thead>
     <tbody>
-      <tr><td>Report à nouveau</td><td class="text-right">${formatEUR(b.passifN.reportAnterieur)}</td><td class="text-right">${formatEUR(b.passifN1.reportAnterieur)}</td></tr>
       <tr><td>Résultat de l'exercice</td><td class="text-right">${formatEUR(b.passifN.resultatExercice)}</td><td class="text-right">${formatEUR(b.passifN1.resultatExercice)}</td></tr>
       <tr><td>Sommes dues GLAMF</td><td class="text-right">${formatEUR(b.passifN.sommesDuesGlamf)}</td><td class="text-right">${formatEUR(b.passifN1.sommesDuesGlamf)}</td></tr>
       <tr style="font-weight:700;"><td>Total passif</td><td class="text-right">${formatEUR(b.passifN.total)}</td><td class="text-right">${formatEUR(b.passifN1.total)}</td></tr>
