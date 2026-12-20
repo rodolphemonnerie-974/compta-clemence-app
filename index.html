@@ -7361,20 +7361,55 @@ function rapportCalc(year) {
   // --- Cotisations par catégorie : uniquement le journal de banque ---
   // Montants = ventilation analytique « cotisations » (comptes 705xxx) des écritures de l'année ;
   // catégorie = celle du membre rapproché à l'écriture, sinon ligne « non rapprochées ».
-  const cotisJournal = (yy) => {
+  const cotisJournal = (yy, attribuer) => {
     const parCat = {}; let nonRappro = 0, total = 0, nbEcritures = 0;
+    const rapproParMembre = {}; const restantes = []; let nbRappro = 0;
+    const add = (cat, v) => { parCat[cat] = Math.round(((parCat[cat] || 0) + v) * 100) / 100; };
     for (const e of journalForYear(String(yy))) {
       const mt = (e.analytique || []).filter(a => RAPPORT_CODES_COTISATIONS.includes(a.compte))
         .reduce((s, a) => s + (e.montant < 0 ? -Math.abs(Number(a.montant) || 0) : Math.abs(Number(a.montant) || 0)), 0);
       if (!mt) continue;
       nbEcritures++; total += mt;
       const m = e.membreId != null ? DB.membres.find(x => x.id === e.membreId) : null;
-      if (m) parCat[m.categorie] = (parCat[m.categorie] || 0) + mt; else nonRappro += mt;
+      if (m) { add(m.categorie, mt); rapproParMembre[m.id] = (rapproParMembre[m.id] || 0) + mt; nbRappro++; }
+      else restantes.push({ e, mt });
     }
-    return { parCat, nonRappro, total, nbEcritures };
+    // Écritures sans membre rapproché : considérées comme rapprochées manuellement dans les fiches.
+    // 1) Membres nommés dans le libellé ou la note, tous de la même catégorie -> cette catégorie.
+    if (!attribuer) return { parCat, nonRappro: restantes.reduce((s2, x) => s2 + x.mt, 0), total, nbEcritures, nbRappro };
+    const pasEncoreAffectees = [];
+    for (const x of restantes) {
+      const txt = normLib(`${x.e.libelle || ""} ${x.e.note || ""}`);
+      const cats = [...new Set(DB.membres.filter(m => normLib(m.nom).length >= 3 && txt.includes(normLib(m.nom))).map(m => m.categorie))];
+      if (cats.length === 1) add(cats[0], x.mt); else pasEncoreAffectees.push(x);
+    }
+    // 2) Le reste : réparti selon les règlements saisis à la main dans les fiches des membres
+    //    (encaissé dans la fiche au-delà des écritures rapprochées), par catégorie.
+    let reste = pasEncoreAffectees.reduce((s, x) => s + x.mt, 0);
+    if (Math.abs(reste) >= 0.01) {
+      const pool = {};
+      for (const m of DB.membres) {
+        const manuel = Math.round((encMembreYear(m, Number(yy)) - (rapproParMembre[m.id] || 0)) * 100) / 100;
+        if (manuel > 0) pool[m.categorie] = (pool[m.categorie] || 0) + manuel;
+      }
+      const P = Object.values(pool).reduce((a, b) => a + b, 0);
+      if (P > 0 && reste > 0) {
+        const aRepartir = Math.min(reste, P);
+        let reparti = 0; const cats = Object.keys(pool);
+        cats.forEach((cat, i) => {
+          const part = i === cats.length - 1 ? Math.round((aRepartir - reparti) * 100) / 100 : Math.round(aRepartir * pool[cat] / P * 100) / 100;
+          reparti += part; add(cat, part);
+        });
+        reste = Math.round((reste - aRepartir) * 100) / 100;
+      }
+    }
+    nonRappro = Math.abs(reste) >= 0.01 ? reste : 0;
+    return { parCat, nonRappro, total, nbEcritures, nbRappro };
   };
-  const jN = cotisJournal(y), jN1 = cotisJournal(y - 1);
-  const hasJN1 = jN1.nbEcritures > 0;
+  // Attribution automatique des écritures non rapprochées : année du rapport uniquement.
+  // Année précédente : ventilation par catégorie seulement si ses écritures ont été rapprochées, sinon total seul.
+  const jN = cotisJournal(y, true), jN1 = cotisJournal(y - 1, false);
+  const hasJN1 = jN1.nbEcritures > 0 && jN1.nbRappro > 0;
   const prevCotisTotal = RAPPORT_CODES_COTISATIONS.reduce((s, cd) => s + (Number(prev.produits?.[cd]) || 0), 0);
   const cotRows = [];
   for (const cat of Object.keys(tarifs)) {
@@ -7395,7 +7430,7 @@ function rapportCalc(year) {
     nb: cotRows.reduce((s, x) => s + (x.nb || 0), 0),
     percuN: jN.total,
     // N-1 : journal de l'année précédente s'il est présent, sinon total comptabilisé de l'exercice précédent.
-    percuN1: hasJN1 ? jN1.total : (prevCotisTotal || null),
+    percuN1: jN1.nbEcritures > 0 ? jN1.total : (prevCotisTotal || null),
   };
 
   // --- Autres recettes (dont enveloppe de bienfaisance) ---
@@ -7615,7 +7650,7 @@ function renderRapport() {
       <div><p class="kpi-label">Solde budgétaire</p><p class="kpi-value ${c.soldeBudgetaire >= 0 ? "pos" : "neg"}" style="color:${c.soldeBudgetaire >= 0 ? "var(--green)" : "var(--red)"}">${formatEUR(c.soldeBudgetaire)}</p></div>
       <div><p class="kpi-label">Disponibilités au ${formatDate(c.dateSit)}</p><p class="kpi-value">${formatEUR(c.banqueTotal.n)}</p></div>
     </div>
-    <p class="rp-hint">ℹ Les cotisations du rapport proviennent uniquement du journal de banque (ventilation « cotisations »)${Math.abs(c.cotisNonRappro) >= 0.01 ? ` ; ${formatEUR(c.cotisNonRappro)} ne sont rapprochées à aucun membre et figurent sur la ligne « Non rapprochées à un membre ». Rapprochez-les depuis la fiche du membre (onglet Cotisations) pour les ventiler par catégorie.` : "."}</p>
+    <p class="rp-hint">ℹ Les cotisations du rapport proviennent uniquement du journal de banque (ventilation « cotisations »)${Math.abs(c.cotisNonRappro) >= 0.01 ? ` ; ${formatEUR(c.cotisNonRappro)} n'ont pu être attribuées à aucun membre et figurent sur la ligne « Non rapprochées à un membre ».` : ". Les écritures sans membre rapproché sont attribuées d'après les membres nommés dans l'écriture ou les règlements saisis dans les fiches."}</p>
   </div>
 
   <div class="grid cols-2" style="align-items:start;">
