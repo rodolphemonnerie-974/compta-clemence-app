@@ -5191,7 +5191,7 @@ function resteDuMembre(membreId, year) {
 }
 function syntheseCotisations(year) {
   const y = year || getYear();
-  const membresActifs = DB.membres.filter(m => m.actif);
+  const membresActifs = DB.membres.filter(m => membreCotisant(m, y));
   let totalDu = 0, totalEnc = 0;
   const enRetard = [];
   for (const m of membresActifs) {
@@ -5209,6 +5209,7 @@ function syntheseCotisations(year) {
     enRetard: enRetard.sort((a, b) => b.reste - a.reste),
     nbMembres: membresActifs.length,
     nbAJour: membresActifs.length - enRetard.length,
+    nbDeparts: DB.membres.filter(m => !m.actif && m.dateSortie && String(m.dateSortie).slice(0, 4) === String(y)).length,
   };
 }
 
@@ -5464,6 +5465,12 @@ function membreDansExercice(m, year) {
   if (!m.dateSortie) return true;
   return Number(String(m.dateSortie).slice(0, 4)) >= Number(year);
 }
+// Membre redevable de la cotisation de l'exercice : actif, ou désactivé au cours de cet exercice (ou après).
+// Une désactivation ne remet pas en cause la cotisation annuelle due pour l'exercice du départ.
+function membreCotisant(m, year) {
+  if (m.actif) return true;
+  return !!m.dateSortie && Number(String(m.dateSortie).slice(0, 4)) >= Number(year);
+}
 // Liste des membres concernant l'exercice courant, triés par ordre alphabétique du nom.
 function membresExercice() {
   const y = getYear();
@@ -5574,7 +5581,7 @@ function saveMembre(id) {
   toast("Membre enregistré.");
 }
 
-const MOTIFS_SORTIE = ["Démission", "Radiation pour non paiement des cotisations", "Décès", "Déontologie", "Autre"];
+const MOTIFS_SORTIE = ["Démission", "Radiation pour non paiement des cotisations", "Demande de transfert", "Décès", "Déontologie", "Autre"];
 
 function openDeactivateMembre(id) {
   if (!requireEdit()) return;
@@ -7351,7 +7358,7 @@ function rapportCalc(year) {
     const glamf = (Number(t.glamf_capitations) || 0) + (Number(t.glamf_droits) || 0) + (Number(t.glamf_autres) || 0);
     const total = Number(t.total) || 0;
     const membresCat = DB.membres.filter(m => m.categorie === cat);
-    const nb = membresCat.filter(m => m.actif).length;
+    const nb = membresCat.filter(m => membreCotisant(m, y)).length;
     const percuN = membresCat.reduce((s, m) => s + totalEncaisseMembre(m.id, String(y)), 0);
     let percuN1 = rapportNum(r.n1_cotis?.[cat]);
     const percuN1Auto = hasN1Cotis ? membresCat.reduce((s, m) => s + totalEncaisseMembre(m.id, String(y - 1)), 0) : null;
@@ -7434,11 +7441,15 @@ function rapportTextes(c) {
   const nR = c.cot.enRetard.length;
   t.cotisations = nR === 0 ? "Tous nos membres se sont acquittés de leurs cotisations."
     : nR === 1 ? "Tous nos membres sauf un se sont acquittés de leurs cotisations."
-    : `${c.cot.nbAJour} membres sur ${c.cot.nbMembres} se sont acquittés de leurs cotisations.`;
+    : c.cot.nbAJour === 0 ? "Aucun membre ne s'est encore acquitté de sa cotisation."
+    : `${c.cot.nbAJour} membre${c.cot.nbAJour > 1 ? "s" : ""} sur ${c.cot.nbMembres} ${c.cot.nbAJour > 1 ? "se sont acquittés" : "s'est acquitté"} de ${c.cot.nbAJour > 1 ? "leurs cotisations" : "sa cotisation"}.`;
   t.deliberations = nR === 0 ? "Tous peuvent donc participer aux délibérations de cette Assemblée générale ordinaire."
     : "Seuls les membres à jour de leurs cotisations peuvent participer aux délibérations de cette Assemblée générale ordinaire.";
   t.faits = [];
   if (c.nouveaux) t.faits.push(`Nous avons accueilli ${c.nouveaux === 1 ? "un nouveau membre" : c.nouveaux + " nouveaux membres"}.`);
+  const nD = c.cot.nbDeparts || 0;
+  if (nD) t.faits.push(nD === 1 ? "Un membre nous a quittés au cours de l'exercice." : `${nD} membres nous ont quittés au cours de l'exercice.`);
+  t.departs = nD ? (nD === 1 ? "1 départ au cours de l'exercice" : `${nD} départs au cours de l'exercice`) : "";
   for (const a of c.autresRecettes) {
     const lib = a.code === "740000" ? "L'enveloppe dédiée à nos actions de bienfaisance" : a.label;
     t.faits.push(`${lib} s'élève à ${formatEUR(a.n)}${a.n1 ? ` contre ${formatEUR(a.n1)} en ${c.y - 1}` : ""}.`);
@@ -7861,6 +7872,7 @@ async function rapportExportPPT() {
     kpi(s, x0 + 3 * (w + g), 2.2, w, "Solde budgétaire", eur0(c.soldeBudgetaire), c.soldeBudgetaire >= 0 ? C.vert : C.rouge);
     s.addText([
       { text: `${c.cot.nbAJour} membre${c.cot.nbAJour > 1 ? "s" : ""} à jour de cotisation sur ${c.cot.nbMembres}`, options: { bullet: { code: "25A0" }, breakLine: true } },
+      ...(t.departs ? [{ text: t.departs, options: { bullet: { code: "25A0" }, breakLine: true } }] : []),
       { text: `Disponibilités au ${formatDate(c.dateSit)} : ${eur(c.banqueTotal.n)}`, options: { bullet: { code: "25A0" } } },
     ], { x: 0.7, y: 4.4, w: 11.9, h: 1.2, fontFace: SANS, fontSize: 16, color: C.texte, paraSpaceAfter: 8 });
     notes(s, `${t.intro}\n${t.totalRecettes}\n${t.solde}`);
